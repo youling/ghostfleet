@@ -22,6 +22,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,253}")
 LOGIN = re.compile(r"[a-z_][a-z0-9_-]{0,30}")
 K3S_VERSION = re.compile(r"v1\.\d{1,3}\.\d{1,4}\+k3s\d{1,3}")
+K3S_SERVER_LABELS = tuple("node-role.kubernetes.io/" + role for role in ("control-plane", "master", "etcd"))
 VERSION = re.compile(r"[a-zA-Z0-9._+~-]{1,60}")
 SHA = re.compile(r"[a-f0-9]{64}")
 SSH_KEY = re.compile(r"(?:ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]{40,400}={0,2}")
@@ -222,8 +223,15 @@ def kubernetes(binding, now):
         raise NativeError("INVALID_LEASE_TIME") from None
     lease_ready = lease["spec"]["holderIdentity"] == binding["node_name"] and fresh(renew_time, now, 90)
     ready = any(item["type"] == "Ready" and item["status"] == "True" for item in node["status"]["conditions"])
-    return receipt("kubernetes-api", "compute", "READY" if ready and lease_ready else "UNAVAILABLE",
-                   now, node["status"]["nodeInfo"]["kubeletVersion"])
+    version = node["status"]["nodeInfo"]["kubeletVersion"]
+    value = receipt("kubernetes-api", "compute", "READY" if ready and lease_ready else "UNAVAILABLE",
+                    now, version)
+    if match(K3S_VERSION, version):
+        labels = node["metadata"].get("labels", {})
+        require(isinstance(labels, dict), "INVALID_NODE_LABELS")
+        role = "server" if any(label in labels for label in K3S_SERVER_LABELS) else None
+        value["k3s"] = {"cluster_uid": binding["cluster_uid"], "role": role}
+    return value
 
 
 def observations(profile):
@@ -433,13 +441,16 @@ def apply_agent(profile, approval, artifact, token_file):
     return "PREPARED"
 
 
-def publish(value, endpoint, credential):
+def publish(value, endpoint, credential, *, include_k3s=False):
     url = urlsplit(endpoint)
     require(url.scheme == "https" and url.hostname and endpoint == url.scheme + "://" + url.netloc and
             not url.username and not url.password, "INVALID_PANEL_ORIGIN")
     token = read(credential, secret=True, limit=4096).decode().strip()
     for observation in value["observations"]:
-        result = request_json(endpoint + "/v2/nodes/" + value["node_uid"] + "/observation", token, observation)
+        body = observation.copy()
+        if not include_k3s:
+            body.pop("k3s", None)
+        result = request_json(endpoint + "/v2/nodes/" + value["node_uid"] + "/observation", token, body)
         require(result.get("ok") is True and result.get("node_uid") == value["node_uid"], "OBSERVATION_REJECTED")
 
 
@@ -451,6 +462,8 @@ def main():
     observe.add_argument("profile", type=Path)
     observe.add_argument("--panel-origin")
     observe.add_argument("--credential-file", type=Path)
+    observe.add_argument("--include-k3s-evidence", action="store_true",
+                         help="publish K3s details to a compatible v2 Worker")
     for action in ("plan-agent", "apply-agent"):
         agent = commands.add_parser(action)
         agent.add_argument("profile", type=Path)
@@ -468,7 +481,7 @@ def main():
                 output = observations(profile)
                 require(bool(args.panel_origin) == bool(args.credential_file), "MISSING_OBSERVER_CONFIGURATION")
                 if args.panel_origin:
-                    publish(output, args.panel_origin, args.credential_file)
+                    publish(output, args.panel_origin, args.credential_file, include_k3s=args.include_k3s_evidence)
             elif args.action == "plan-agent":
                 output = agent_plan(profile, discover())
             else:

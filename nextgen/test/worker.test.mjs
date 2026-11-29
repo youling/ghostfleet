@@ -76,11 +76,23 @@ test('Workerd preserves preexisting storage, v1 credentials and new v2 enrollmen
     assert.equal((await call(runtime, node, oldHeartbeat, heartbeat, legacyToken)).status, 200);
     await runtime.dispose();
     runtime = await start('nextgen/worker.mjs', persistence,
-      [grant(observer, uid, 'primary'), grant(secondary, uid, 'secondary')]);
+      [{ ...grant(observer, uid, 'primary'), streams: ['ssh-probe/management', 'kubernetes-api/compute'] },
+        grant(secondary, uid, 'secondary')]);
 
     const list = () => call(runtime, panel, '/v2/nodes', undefined, reader);
     assert.equal((await list()).body.nodes[0].node_uid, uid);
     assert.equal((await list()).body.nodes[0].versions.legacy_reporter, '1');
+    assert.equal((await list()).body.nodes[0].k3s.state, 'UNKNOWN');
+    const compute = { source: 'kubernetes-api', dimension: 'compute', verdict: 'READY',
+      version: 'v1.35.10+k3s1', observed_at: new Date().toISOString(),
+      k3s: { cluster_uid: randomUUID(), role: 'server' } };
+    const observationEndpoint = '/v2/nodes/' + uid + '/observation';
+    assert.equal((await call(runtime, panel, observationEndpoint, { ...compute, scope: 'secondary' }, secondary)).status, 403);
+    assert.equal((await call(runtime, panel, observationEndpoint, compute, observer)).status, 200);
+    assert.deepEqual((await list()).body.nodes[0].k3s, {
+      state: 'CURRENT', cluster_uid: compute.k3s.cluster_uid, role: 'server',
+      version: compute.version, health: 'READY', observed_at: compute.observed_at,
+    });
     assert.equal((await call(runtime, node, oldHeartbeat, heartbeat, legacyToken)).status, 200);
     assert.equal((await call(runtime, node, '/v2/nodes', undefined, operator)).status, 404);
     assert.equal((await call(runtime, panel, '/v2/invitations', { node_uid: uid, profile }, reader)).status, 403);

@@ -21,6 +21,63 @@ function legacy(state, path, body, now = base) {
   return dispatch({ method: 'POST', path, body, access: 'operator' }, state, now);
 }
 
+test('K3s projection preserves unknown roles and flags conflicting or expired evidence', () => {
+  const uid = 'node-' + randomUUID();
+  const state = { nodes: { [uid]: { node_uid: uid } } };
+  const cluster = randomUUID();
+  const at = new Date(base).toISOString();
+  const evidence = {
+    source: 'kubernetes-api', dimension: 'compute', verdict: 'READY', version: 'v1.35.10+k3s1', observed_at: at,
+  };
+  const read = (now = base) => apply(state, 'list', { role: 'read_only' }, now).body.nodes[0].k3s;
+  const observe = (body, now = base) => apply(state, 'observe', { uid, role: 'observer', body }, now);
+
+  assert.equal(read().state, 'UNKNOWN');
+  assert.equal(observe(evidence).status, 200);
+  assert.equal(read().state, 'UNKNOWN');
+
+  const next = new Date(base + 1).toISOString();
+  assert.equal(observe({ ...evidence, observed_at: next, k3s: { cluster_uid: cluster, role: null } }, base + 1).status, 200);
+  assert.deepEqual(read(base + 1), {
+    state: 'CURRENT', cluster_uid: cluster, role: null, version: 'v1.35.10+k3s1', health: 'READY', observed_at: next,
+  });
+
+  const agent = { ...evidence, scope: 'secondary', k3s: { cluster_uid: cluster, role: 'agent' } };
+  assert.equal(observe(agent, base + 1).status, 200);
+  assert.equal(observe(agent, base + 1).status, 409);
+  assert.equal(read(base + 1).role, 'agent');
+  assert.equal(observe({ ...agent, observed_at: next, version: 'v1.35.11+k3s1' }, base + 1).status, 200);
+  assert.deepEqual(read(base + 1), {
+    state: 'CONFLICT', cluster_uid: cluster, role: 'agent', version: null, health: 'READY', observed_at: next,
+  });
+  const later = new Date(base + 2).toISOString();
+  assert.equal(observe({ ...agent, observed_at: later, k3s: { cluster_uid: randomUUID(), role: 'server' } }, base + 2).status, 200);
+  assert.deepEqual(read(base + 2), {
+    state: 'CONFLICT', cluster_uid: null, role: null, version: null, health: 'UNKNOWN', observed_at: later,
+  });
+  assert.deepEqual(read(base + 600_003), {
+    state: 'STALE', cluster_uid: null, role: null, version: null, health: 'UNKNOWN', observed_at: later,
+  });
+});
+
+test('K3s evidence is limited to valid cluster observations from a trusted observer', () => {
+  const uid = 'node-' + randomUUID();
+  const state = { nodes: { [uid]: { node_uid: uid } } };
+  const body = {
+    source: 'kubernetes-api', dimension: 'compute', verdict: 'READY', version: 'v1.35.10+k3s1',
+    observed_at: new Date(base).toISOString(), k3s: { cluster_uid: randomUUID(), role: 'server' },
+  };
+  const observe = (value, role = 'observer') => apply(state, 'observe', { uid, role, body: value }, base);
+  assert.equal(observe(body, 'operator').status, 403);
+  assert.equal(observe({ ...body, source: 'ssh-probe', dimension: 'origin' }).status, 400);
+  assert.equal(observe({ ...body, version: 'v1.35.10' }).status, 400);
+  assert.equal(observe({ ...body, k3s: { ...body.k3s, role: 'worker' } }).status, 400);
+  assert.equal(observe({ ...body, k3s: { ...body.k3s, cluster_uid: 'fixture.example.invalid' } }).status, 400);
+  assert.equal(observe({ ...body, k3s: { ...body.k3s, undesired: 'value' } }).status, 400);
+  assert.equal(state.nodes[uid].nextgen, undefined);
+  assert.equal(observe(body).status, 200);
+});
+
 test('atomic invitation binding, replay and stale generations', () => {
   const state = {};
   const invitation = issue(state);

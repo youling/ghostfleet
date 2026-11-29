@@ -105,6 +105,14 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 
 同 UID 轮换凭据时，保持相同审批配置下的独立观测，旧报告器版本留作历史线索。配置摘要变化会清除之前的独立观测；再绑定通过真实 Provider/SSH 探测完成。Observer 可按 `primary`/`secondary` 两个有界来源分别提交同一维度，保留两份同时有效的相反结论。
 
+### 查看 K3s 的观测证据
+
+面板和 `GET /v2/nodes` 按现有 `node_uid` 显示 K3s 集群 UID、角色、kubelet 版本、节点就绪情况和观测时间。原生采集器用 Kubernetes Node 的 Ready 条件及匹配的有效 Lease 判断就绪，并校验 kubeconfig TLS、`kube-system` UID 与目标 Node UID。
+
+原生采集器从 K3s 节点的 control-plane、master 或 etcd 标签识别 Server。标签缺失时角色显示未知。实例侧观察者可以上报独立核验过的 Agent。控制面验证该观察者的节点、范围和 compute 流权限，实例负责核验角色及就绪依据。每个观察范围保留最新记录，旧格式记录仍可读取。带 K3s 字段的记录超过十分钟会显示过期。来源冲突时，集群 UID 冲突使就绪与角色无法归属，单独的版本冲突则仍可显示一致的节点就绪状态。滚动升级还须核对实际控制面成员和 quorum。
+
+发布扩展字段时，在兼容 Worker 就绪后为现有 `native.py observe` 加上 `--include-k3s-evidence`。平时使用旧格式发布可维持上一版 Worker 的 compute 观测。回退到上一版 Worker 前先移除此参数。
+
 ## 迁移、回退与发行次序
 
 - **部署前**，原 owner 读回现役 Worker/DO class、binding、对象名、部署版本、策略版本与实际客户端。准备一致快照和旧版本可恢复工件，snapshots 包含持久身份材料并由实例保管。不同 Worker script/service namespace 对同名 DO 会产生不同对象，不可直接照搬隔离配置部署。
@@ -114,5 +122,9 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 - **发行准备边界**。源码/合成和隔离主机可复跑后交原 owner 与独立验证者。生产发布、现场 A09/Access、TS/CF live、独立真实消费者、证书撤销/多 Server quorum、arm64 实机和 canary 晋升分别取证。
 
 ## English operations
+
+The Console and `GET /v2/nodes` use the existing node UID to display observed K3s cluster UID, role, kubelet version, node readiness and observation time. The native collector checks TLS, the `kube-system` UID, the Node UID, the Ready condition and the Node's Lease. K3s control-plane, master or etcd labels indicate Server. Other roles remain unknown in the native collector. The instance may publish independently verified Agent evidence through a scoped compute observer. The API validates the observer's node, scope and stream grants. The instance owns verification of observations from external collectors.
+
+The latest observation replaces earlier evidence from the same scope. Previous record formats remain readable. K3s evidence expires after ten minutes. A cluster UID conflict makes readiness and role attribution unknown. A version conflict can coexist with a consistent Ready observation. Rolling Server upgrades also require control-plane membership and quorum checks. Add `--include-k3s-evidence` to `native.py observe` after the compatible Worker is ready. Remove the option before rolling the Worker back.
 
 Build the APT candidate from an explicitly approved clean commit. Verify independent build digests and sign through the separate instance release environment. Verify the unique signed expiry before promotion. On Debian 13 amd64 with native systemd, verify the approved bootstrap digest before extraction, and provision the root-owned `0600` profile and approved keyring through the instance trust path. Use the same `install.py plan|apply|status|repair` entry point shown above. Set `enrollment.mode` to `adopt` and reference `legacy_config` to preserve an existing UID and reporting credential. Repeated apply preserves a healthy installation and refreshes only files it owns. The APT updater stays responsible for periodic reporter updates. Keep native SSH recovery and the previous control plane available throughout validation. Optional K3s uses approved Agent provisioning or observes an external server or agent. Tailscale, Cloudflare and external K3s stay under their current owners. The release owner can forward-roll to known-good content at a higher signed version.
