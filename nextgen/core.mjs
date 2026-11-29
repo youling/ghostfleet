@@ -11,6 +11,8 @@ const COMMIT = /^[a-f0-9]{40}$/;
 const CHANNEL = /^(?:canary|stable)$/;
 const PLATFORM = /^debian13-(?:amd64|arm64)$/;
 const VERSION = /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:~[a-z0-9.]{1,24})?(?:\+[a-z0-9.]{1,24})?$/;
+const K3S_VERSION = /^v1\.\d{1,3}\.\d{1,4}\+k3s\d{1,3}$/;
+const KUBE_UID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const TEN_MINUTES = 600_000;
 const DIMENSIONS = [...new Set(Object.values(OBSERVATION_SOURCES).flat())];
 const VERDICTS = new Set(['READY', 'UNAVAILABLE', 'UNKNOWN']);
@@ -58,6 +60,27 @@ export function profile(value) {
   return value;
 }
 
+function clusterEvidence(observations) {
+  const history = observations.filter((item) => item.k3s)
+    .sort((left, right) => right.observed_at.localeCompare(left.observed_at));
+  const fresh = history.filter((item) => item.freshness === 'CURRENT');
+  const resolved = (values) => [...new Set(values.filter((value) => value !== null))];
+  const clusters = resolved(fresh.map((item) => item.k3s.cluster_uid));
+  const roles = resolved(fresh.map((item) => item.k3s.role));
+  const versions = resolved(fresh.map((item) => item.version));
+  const health = resolved(fresh.map((item) => item.verdict === 'UNKNOWN' ? null : item.verdict));
+  const clusterConflict = clusters.length > 1;
+  const conflict = clusterConflict || [roles, versions, health].some((values) => values.length > 1);
+  return {
+    state: !fresh.length ? (history.length ? 'STALE' : 'UNKNOWN') : conflict ? 'CONFLICT' : 'CURRENT',
+    cluster_uid: clusterConflict ? null : clusters[0] ?? null,
+    role: clusterConflict || roles.length > 1 ? null : roles[0] ?? null,
+    version: clusterConflict || versions.length > 1 ? null : versions[0] ?? null,
+    health: clusterConflict ? 'UNKNOWN' : health.length > 1 ? 'CONFLICT' : health[0] ?? 'UNKNOWN',
+    observed_at: history[0]?.observed_at ?? null,
+  };
+}
+
 function catalogNode(node, now) {
   const extension = node.nextgen;
   const reporting = node.reporting;
@@ -95,6 +118,7 @@ function catalogNode(node, now) {
           : !sameArtifact(runtime, installed) ? 'RUNTIME_UNVERIFIED' : 'CURRENT',
     },
     health,
+    k3s: clusterEvidence(health.compute.observations),
   };
 }
 
@@ -188,10 +212,16 @@ function claim(state, body, now) {
 }
 
 function observe(node, body, now) {
-  shape(body, ['source', 'dimension', 'verdict', 'observed_at'], ['version', 'scope']);
+  shape(body, ['source', 'dimension', 'verdict', 'observed_at'], ['version', 'scope', 'k3s']);
   requireThat(typeof body.source === 'string' && keyed(OBSERVATION_SOURCES, body.source)?.includes(body.dimension) &&
     VERDICTS.has(body.verdict) && (!Object.hasOwn(body, 'version') || matches(/^[a-zA-Z0-9._+~-]{1,60}$/, body.version)) &&
     (!Object.hasOwn(body, 'scope') || OBSERVATION_SCOPES.includes(body.scope)), 'INVALID_OBSERVATION');
+  if (Object.hasOwn(body, 'k3s')) {
+    shape(body.k3s, ['cluster_uid', 'role']);
+    requireThat(body.source === 'kubernetes-api' && body.dimension === 'compute' &&
+      matches(K3S_VERSION, body.version) && matches(KUBE_UID, body.k3s.cluster_uid) &&
+      [null, 'server', 'agent'].includes(body.k3s.role), 'INVALID_K3S_OBSERVATION');
+  }
   const time = typeof body.observed_at === 'string' ? Date.parse(body.observed_at) : NaN;
   requireThat(Number.isFinite(time) && iso(time) === body.observed_at && time <= now &&
     time >= now - TEN_MINUTES, 'OBSERVATION_OUTSIDE_WINDOW');

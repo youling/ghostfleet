@@ -71,6 +71,17 @@ class NativeTest(unittest.TestCase):
             native.publish(secondary, endpoint, "unused")
         request.assert_called_once_with(endpoint + "/v2/nodes/" + self.uid + "/observation", "fixture", scoped)
 
+    def test_k3s_details_are_opt_in_for_observation_publication(self):
+        endpoint = "https://panel.example.invalid"
+        compute = native.receipt("kubernetes-api", "compute", "READY", self.now, self.server["version"])
+        enriched = {**compute, "k3s": {"cluster_uid": str(uuid4()), "role": "server"}}
+        output = {"node_uid": self.uid, "observations": [enriched]}
+        with patch.object(native, "read", return_value=b"fixture"), \
+                patch.object(native, "request_json", return_value={"ok": True, "node_uid": self.uid}) as request:
+            native.publish(output, endpoint, "unused")
+            native.publish(output, endpoint, "unused", include_k3s=True)
+        self.assertEqual([item.args[2] for item in request.call_args_list], [compute, enriched])
+
     def test_compute_readiness_requires_pinned_cluster_node_and_fresh_lease(self):
         cluster, node = str(uuid4()), str(uuid4())
         binding = {"kubeconfig": "unused", "context": "fixture", "cluster_uid": cluster,
@@ -86,7 +97,16 @@ class NativeTest(unittest.TestCase):
                        for item in (config, kube_system, kube_node, lease)]
             with patch.object(native, "read"), patch.object(native, "kube", return_value=[]), \
                     patch.object(native, "command", side_effect=outputs):
-                self.assertEqual(native.kubernetes(binding, lambda: self.now)["verdict"], verdict)
+                result = native.kubernetes(binding, lambda: self.now)
+                self.assertEqual(result["verdict"], verdict)
+                self.assertEqual(result["k3s"], {"cluster_uid": cluster, "role": None})
+        kube_node["metadata"]["labels"] = {"node-role.kubernetes.io/etcd": "true"}
+        lease = {"spec": {"holderIdentity": "fixture", "renewTime": self.now.isoformat()}}
+        outputs = [SimpleNamespace(stdout=json.dumps(item).encode(), returncode=0)
+                   for item in (config, kube_system, kube_node, lease)]
+        with patch.object(native, "read"), patch.object(native, "kube", return_value=[]), \
+                patch.object(native, "command", side_effect=outputs):
+            self.assertEqual(native.kubernetes(binding, self.now)["k3s"], {"cluster_uid": cluster, "role": "server"})
         # A recent lease for a different holder and an unpinned object cannot
         # establish readiness, even when the Node condition itself is Ready.
         lease = {"spec": {"holderIdentity": "different-node", "renewTime": self.now.isoformat()}}

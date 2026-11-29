@@ -9,6 +9,7 @@ const descriptions = {
   CURRENT: '当前', READY: '就绪', UNAVAILABLE: '不可用', UNKNOWN: '未知', STALE: '已过期',
   REGISTERED: '已注册', PENDING: '待注册', REVOKED: '已撤销', CONFLICT: '冲突',
   DIFFERENT_FROM_TARGET: '与目标不同', RUNTIME_UNVERIFIED: '运行版本待核',
+  server: 'Server', agent: 'Agent',
 };
 
 function status(message, failed = false) {
@@ -52,6 +53,14 @@ function nodeCard(node) {
       (versions.previous_legacy_reporter ? versions.previous_legacy_reporter.version + '（历史）' : null)],
     ['版本状态', descriptions[versions.state]],
   ]));
+  const k3s = node.k3s;
+  card.append(properties([
+    ['K3s 证据', descriptions[k3s?.state]],
+    ['K3s 角色', descriptions[k3s?.role]],
+    ['集群 UID', k3s?.cluster_uid],
+    ['K3s 版本', k3s?.version],
+    ['节点就绪', descriptions[k3s?.health]],
+  ]));
   const details = tag('details');
   details.append(tag('summary', '健康与来源'), properties(Object.entries(node.health).map(([dimension, health]) => {
     const value = descriptions[health.verdict] ?? health.verdict;
@@ -60,6 +69,7 @@ function nodeCard(node) {
     return [descriptions[dimension], [value, ...sources].join(' / ')];
   })));
   if (versions.received_at) details.append(tag('p', '节点自报 · ' + versions.received_at, 'meta'));
+  if (k3s?.observed_at) details.append(tag('p', 'K3s 观测 · ' + k3s.observed_at, 'meta'));
   card.append(details);
   return card;
 }
