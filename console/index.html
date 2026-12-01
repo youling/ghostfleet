@@ -19,6 +19,49 @@
 <section class="presence-card" id="fleet-card" hidden>
 <div class="toolbar spread"><div><strong id="summary"></strong><p id="read-time" class="secondary"></p></div><div class="toolbar"><button id="refresh" type="button"></button><button id="disconnect" type="button"></button></div></div>
 <p id="boundary" class="secondary"></p>
+<section id="plan-section" class="enrollment-flow" hidden aria-labelledby="plan-heading">
+  <h2 id="plan-heading"></h2>
+  <div class="plan-layout">
+    <form id="plan-form" class="plan-pane">
+      <h3 id="plan-setup"></h3>
+      <label for="plan-label" id="plan-label-text"></label>
+      <input id="plan-label" class="form-control" name="label" maxlength="80" required>
+      <label for="plan-role" id="plan-role-text"></label>
+      <select id="plan-role" class="form-control" name="profile" required></select>
+      <fieldset id="plan-components" disabled>
+        <legend id="plan-components-text"></legend>
+        <p id="plan-component-help" class="secondary"></p>
+        <div id="plan-options"></div>
+      </fieldset>
+      <button class="btn btn-primary" id="plan-issue" type="submit"></button>
+    </form>
+    <div class="plan-pane" id="plan-progress" hidden>
+      <h3 id="plan-target"></h3>
+      <label for="plan-record" id="plan-record-text"></label>
+      <select id="plan-record" class="form-control"></select>
+      <p id="plan-state" role="status" aria-live="polite"></p>
+      <div id="plan-domain-row" class="toolbar" hidden>
+        <span id="plan-domain-text"></span> <code id="plan-domain"></code>
+        <button type="button" id="plan-copy-domain"></button>
+      </div>
+      <p id="plan-expires" class="secondary"></p>
+      <div id="plan-code-row" class="toolbar" hidden>
+        <button type="button" id="plan-reveal"></button><code id="plan-code" hidden></code>
+      </div>
+      <form id="plan-confirm" class="plan-confirm" hidden>
+        <label for="plan-fragment" id="plan-fragment-text"></label>
+        <input id="plan-fragment" class="form-control" required minlength="12" maxlength="12" pattern="[A-Fa-f0-9]{12}" autocomplete="off" spellcheck="false">
+        <button type="submit" class="btn btn-primary" id="plan-bind"></button>
+      </form>
+      <h3 id="plan-result"></h3>
+      <ul id="plan-evidence"></ul>
+      <div class="toolbar">
+        <button type="button" id="plan-revoke" hidden></button>
+        <button type="button" id="plan-renew" hidden></button>
+      </div>
+    </div>
+  </div>
+</section>
 <p id="managed-domain" class="secondary" hidden></p>
 <form id="enroll-form" class="toolbar"><input id="label" class="form-control" required maxlength="80" aria-label="Node label"><select id="enrollment-profile" class="form-control" aria-label="Enrollment profile"><option value="" id="reporter-profile"></option><option value="FULL_MANAGED_LOWER_NODE" id="managed-profile" disabled></option></select><select id="pairing-request" class="form-control" aria-label="Pairing request" hidden></select><button id="create-ticket" type="submit" class="btn btn-primary"></button></form>
 <div class="table-scroll"><table><thead><tr id="columns"></tr></thead><tbody id="nodes"></tbody></table></div>

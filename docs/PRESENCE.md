@@ -26,6 +26,22 @@ The trusted client package supplies a root-owned `/etc/ghostfleet/enrollment-tru
 
 The private broker can bind to `ManagedPanelDecisionReader.readManagedEnrollment(node_uid, ticket_id)` for the most recently consumed decision for that UID. An issued replacement keeps the current decision readable until the replacement is claimed. Reporting revocation and bootstrap pin changes invalidate the corresponding readback. The receipt contains identifiers, pins and timestamps. The private broker still verifies its separate authority and reviewed transport evidence.
 
+### 面板先签发 / Panel-first enrollment
+
+实例随新版可信节点客户端及已审查的 managed host 制品一起启用 `GHOSTFLEET_PANEL_FIRST_ENROLLMENT=1`，沿用已配置的领取限流绑定。新版面板通过受保护的 `/v0/access` 获取允许的身份、组件和固定制品。当前支持公网 Linux 受管节点。心跳上报器随计划安装，SSH、Tailscale 和 Cloudflare 隧道可以加入本机观察清单。管理连通、Provider 授权、K3s 和高权限准入仍使用各自的证据和入口。
+
+Enable `GHOSTFLEET_PANEL_FIRST_ENROLLMENT=1` only with the updated trusted client, the reviewed managed host artifact, and a configured claim ingress limiter. The protected access response supplies the identity, component, and pinned artifact options. The plan installs the required reporter and can include local observations of native SSH, Tailscale and Cloudflare Tunnel. Provider grants, management reachability, K3s and privileged access have separate enrollment and evidence.
+
+1. 面板选择身份和组件，生成十字符一次性短码，有效十分钟。节点在可信纳管入口输入面板给出的域名和短码。
+2. 节点显示 12 位配对标识。操作员在面板照录该标识并确认，服务端才绑定这台机器。节点等待绑定后才启动固定摘要引导。短码和配对秘密只经请求正文及进程标准输入传递。
+3. 面板回读同一 UID 的领取、首次鉴权心跳以及所选组件的本机观察。回执不确定时核对原计划，可以沿该计划的 UID 重发。撤销未领取短码不影响原上报。既有经典纳管使用原入口，仍为六字符、目标先发起配对。新客户端使用 `--legacy-pairing` 可显式选择它。
+
+The operator issues a ten-character single-use code, valid for ten minutes. The target accepts the domain and code and displays a twelve-character pairing identifier. The operator enters that identifier in the panel to bind the target, after which its pinned bootstrap can claim and start the reporter. Check the same UID and plan for claim, first authenticated heartbeat, and optional local observations. Reissuing replaces the short code for a UID already enrolled through a plan. Revoking an unclaimed code preserves any previous reporting credential. Existing classic enrollments continue through their original device-first flow and six-character code. The new client can select it with `--legacy-pairing`.
+
+计划使用现有 DO 的票据与节点记录，共用原子领取与撤销。面板 HTTP API 读取该计划范围的回执。此观察计划不签发旧 broker 纳管决定回执。兼容发布或回退时，继续按原发布手册固定 Worker 与存储恢复点。只打开已验证的客户端、制品和组件范围。
+
+Plans use the existing Durable Object tickets and nodes, sharing atomic claim and revocation. The panel HTTP API reads the plan-scoped receipts. Observation plans do not mint a legacy broker decision. Follow the compatibility release and rollback procedure for the Worker, artifact and durable storage.
+
 ## 中文
 
 ### 开发与验证

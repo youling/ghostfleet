@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { dispatch, presence, MANAGED_PROFILE, readManagedPanelDecision } from '../src/control-plane/presence.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { dispatch, presence, MANAGED_PROFILE, managedPlanOptions, readManagedPanelDecision } from '../src/control-plane/presence.js';
 import { prepare } from '../src/control-plane/http.js';
 import worker, { GhostFleetState } from '../src/adapters/cloudflare/worker.js';
 
@@ -30,6 +30,63 @@ function enrolled() {
 }
 const heartbeat = (s, uid, token, body = report, now = clock) =>
   send(s, 'POST', '/v1/nodes/' + uid + '/heartbeat', body, null, 'Bearer ' + token, now);
+
+test('panel-first plans preserve old requests and require an exact approved target before claim', () => {
+  const state = { nodes: {} };
+  const pin = 'a'.repeat(64), revision = managedPlanOptions(pin).revision;
+  const plans = '/v0/enrollment-plans', nodeAPI = '/v1/managed-enrollment/';
+  const request = { label: 'plan-node', attempt_id: randomUUID(), profile: MANAGED_PROFILE, revision, components: ['tailscaled'] };
+  const run = (method, path, body, extra = {}, now = clock) =>
+    dispatch({ method, path, body, access: 'operator', managedBootstrapSha: pin, panelFirst: true, ...extra }, state, now);
+  const before = run('POST', plans, { ...request, components: ['root'] });
+  assert.equal(before.status, 400);
+  const legacy = issue(state);
+  assert.equal(run('POST', plans, { ...request, node_uid: legacy.ticket.node_uid }).status, 409);
+  assert.equal(run('POST', plans, request, { access: 'read_only' }).status, 403);
+  assert.equal(run('POST', plans, request, { panelFirst: false }).status, 404);
+  const received = run('POST', plans, request);
+  assert.equal(received.status, 201);
+  const { ticket, short_code } = received.data;
+  assert.equal(short_code.length, 10);
+  const changed = { managedBootstrapSha: 'b'.repeat(64) };
+  assert.equal(run('POST', plans, request, changed).data.short_code, null);
+  assert.equal(run('POST', plans, { ...request, components: ['ssh'] }).status, 409);
+  const proof = fill => {
+    const secret = fill.repeat(64);
+    return { request_secret: secret, request_id: createHash('sha256').update(secret).digest('hex'), short_code };
+  };
+  const first = proof('1'), second = proof('2');
+  assert.equal(run('POST', nodeAPI + 'connect', first, { access: null }).status, 201);
+  assert.equal(run('POST', nodeAPI + 'connect', second, { access: null }).status, 201);
+  assert.equal(run('POST', nodeAPI + 'claim', first, { access: null }).status, 409);
+  const confirm = plans + '/' + ticket.ticket_id + '/confirm';
+  const choice = { revision, request_fragment: second.request_id.slice(-12) };
+  assert.equal(run('POST', confirm, choice, changed).status, 409);
+  assert.equal(run('POST', confirm, { ...choice, request_fragment: '2'.repeat(12) }).status, 409);
+  assert.equal(run('POST', confirm, choice).data.plan.state, 'BOUND');
+  assert.equal(run('POST', confirm, { ...choice, request_fragment: first.request_id.slice(-12) }).status, 409);
+  assert.equal(run('POST', nodeAPI + 'status', first, { access: null }).status, 409);
+  assert.equal(run('POST', nodeAPI + 'status', second, { access: null }).data.state, 'BOUND');
+  const claim = run('POST', nodeAPI + 'claim', second, { access: null });
+  assert.equal(claim.data.node_uid, ticket.node_uid);
+  assert.equal(run('POST', nodeAPI + 'claim', second, { access: null }).status, 409);
+  assert.equal(heartbeat(state, ticket.node_uid, claim.data.reporting_token, report, clock + 1).status, 200);
+  const [view] = run('GET', plans).data.plans;
+  assert.equal(view.first_heartbeat_at, new Date(clock + 1).toISOString());
+  assert.deepEqual(view.observations, { tailscaled: 'active' });
+  assert.equal(readManagedPanelDecision(state, ticket.node_uid, ticket.ticket_id, pin).ok, false);
+  assert.ok(!JSON.stringify(state).includes(short_code));
+  assert.ok(!JSON.stringify(state).includes(second.request_secret));
+
+  const replacement = run('POST', plans, { node_uid: ticket.node_uid, profile: MANAGED_PROFILE,
+    attempt_id: randomUUID(), revision, components: [] }, {}, clock + 2);
+  assert.equal(replacement.data.ticket.node_uid, ticket.node_uid);
+  assert.equal(presence(state.nodes[ticket.node_uid], clock + 3), 'ONLINE');
+  assert.equal(run('GET', plans, {}, {}, clock + 600_003).data.plans[0].state, 'EXPIRED');
+  assert.equal(run('POST', '/v0/enrollment-tickets/' + replacement.data.ticket.ticket_id + '/revoke', {}).status, 200);
+  assert.equal(run('GET', plans).data.plans[0].state, 'REVOKED');
+  assert.equal(presence(state.nodes[ticket.node_uid], clock + 3), 'ONLINE');
+});
 
 test('ticket reserves one stable node; claim and heartbeat never promote lifecycle', () => {
   const { state, delivery, uid, token } = enrolled();

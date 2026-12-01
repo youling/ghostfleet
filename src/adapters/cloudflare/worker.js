@@ -1,5 +1,5 @@
 import { dispatch } from '../../control-plane/presence.js';
-import { cancelBody, prepare, json, managedBootstrap } from '../../control-plane/http.js';
+import { cancelBody, prepare, json, managedBootstrap, panelFirstEnrollment } from '../../control-plane/http.js';
 import { apply } from '../../../nextgen/core.mjs';
 import { admitNodeRequest } from './node-ingress.js';
 import { prepareNextgen, serveNextgen } from './nextgen.js';
@@ -48,16 +48,19 @@ export default {
     if (request.method === 'GET' && u.pathname === '/.well-known/ghostfleet-enrollment') {
       const artifact = managedBootstrap(env);
       if (!artifact) return denied('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
-      return json({ ok: true, protocol: 'ghostfleet-managed-enrollment/v1', node_origin: node, artifact });
+      return json({ ok: true, protocol: 'ghostfleet-managed-enrollment/v1', node_origin: node, artifact,
+        ...(panelFirstEnrollment(env) ? { panel_first: true } : {}) });
     }
     const claim = /^\/v1\/enrollment-tickets\/ticket-[0-9a-f-]+\/claim$/.test(u.pathname);
     const report = /^\/v1\/nodes\/node-[0-9a-f-]+\/heartbeat$/.test(u.pathname);
     const managed = ['/v1/managed-enrollment/requests', '/v1/managed-enrollment/claim'].includes(u.pathname);
-    if ((isPanel && u.pathname.startsWith('/v0/')) || (isNode && (claim || report || managed))) {
+    const planConnect = panelFirstEnrollment(env) &&
+      ['/v1/managed-enrollment/connect', '/v1/managed-enrollment/status'].includes(u.pathname);
+    if ((isPanel && u.pathname.startsWith('/v0/')) || (isNode && (claim || report || managed || planConnect))) {
       if (!env.GHOSTFLEET_STATE) return denied('STORE_NOT_CONFIGURED', 503);
-      if (isNode && (claim || report) && request.method === 'POST') {
-        const limiter = claim ? env.NEXTGEN_CLAIM_LIMIT ?? env.GHOSTFLEET_CLAIM_LIMIT : env.GHOSTFLEET_REPORT_LIMIT;
-        const denial = await admitNodeRequest(request, limiter, claim ? 'claim' : 'report', env.NEXTGEN_LOCAL_TEST);
+      if (isNode && (claim || report || planConnect) && request.method === 'POST') {
+        const limiter = report ? env.GHOSTFLEET_REPORT_LIMIT : env.NEXTGEN_CLAIM_LIMIT ?? env.GHOSTFLEET_CLAIM_LIMIT;
+        const denial = await admitNodeRequest(request, limiter, report ? 'report' : 'claim', env.NEXTGEN_LOCAL_TEST);
         if (denial) {
           await cancelBody(request);
           return denial;

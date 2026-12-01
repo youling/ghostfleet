@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { authorizePanel } from '../adapters/cloudflare/auth.js';
-import { MANAGED_PROFILE } from './presence.js';
+import { MANAGED_PROFILE, managedPlanOptions } from './presence.js';
 export const MAX_BODY_BYTES = 4096;
 const MAX_MANAGED_BOOTSTRAP_BYTES = 262144;
 export const json = (data, status = 200) => Response.json(data, { status, headers: {
@@ -10,6 +10,11 @@ const deny = (error, status) => json({ ok: false, error }, status);
 
 export async function cancelBody(request) {
   if (!request.body?.locked) await request.body?.cancel().catch(() => {});
+}
+
+export function panelFirstEnrollment(env) {
+  return env.GHOSTFLEET_PANEL_FIRST_ENROLLMENT === '1' &&
+    Boolean(env.NEXTGEN_CLAIM_LIMIT ?? env.GHOSTFLEET_CLAIM_LIMIT ?? (env.NEXTGEN_LOCAL_TEST === '1'));
 }
 
 export function managedBootstrap(env) {
@@ -58,12 +63,15 @@ export async function prepare(request, env) {
       const bootstrapSha = env.GHOSTFLEET_BOOTSTRAP_SHA256;
       const installerReady = typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha);
       const bootstrapReady = typeof bootstrapSha === 'string' && /^[0-9a-f]{64}$/.test(bootstrapSha);
+      const managed = await verifiedManagedBootstrap(env);
       return { response: json({ ok: true, access, node_origin: env.GHOSTFLEET_NODE_ORIGIN,
         ...(authority.authMode === 'cloudflare_access' ? { auth_mode: authority.authMode } : {}),
         installer: installerReady && bootstrapReady ? {
           url: env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/' + sha + '.py', sha256: sha,
           bootstrap: { url: env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/' + bootstrapSha + '.sh', sha256: bootstrapSha },
-        } : null, managed_bootstrap: await verifiedManagedBootstrap(env) }) };
+        } : null, managed_bootstrap: managed,
+        ...(access === 'operator' && panelFirstEnrollment(env) && managed
+          ? { managed_plan: managedPlanOptions(managed.sha256) } : {}) }) };
     }
   }
   let body = {};
@@ -89,9 +97,12 @@ export async function prepare(request, env) {
       body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch { return { response: deny('INVALID_JSON', 400) }; }
   }
-  const managed = url.pathname === '/v0/enrollment-tickets' && body?.profile === MANAGED_PROFILE
+  const planWrite = request.method === 'POST' && (url.pathname === '/v0/enrollment-plans' ||
+    /^\/v0\/enrollment-plans\/ticket-[0-9a-f-]+\/confirm$/.test(url.pathname));
+  const managed = planWrite || (url.pathname === '/v0/enrollment-tickets' && body?.profile === MANAGED_PROFILE)
     ? await verifiedManagedBootstrap(env) : managedBootstrap(env);
   return { input: { method: request.method, path: url.pathname, body, access,
+    panelFirst: panelFirstEnrollment(env),
     managedBootstrapSha: managed?.sha256 ?? null,
     authorization: request.headers.get('authorization') ?? '' } };
 }

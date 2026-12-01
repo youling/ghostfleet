@@ -1,6 +1,41 @@
 import { FIRST_USE, classifyFirstUseResponse } from './shared/first-use.js';
 const $ = id => document.getElementById(id);
 const MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE';
+const PLAN_PATH = '/v0/enrollment-plans';
+const PLAN_ATTEMPT_KEY = 'ghostfleet:plan-attempt';
+const planCopy = {
+  zh: {
+    'plan-heading':'纳管节点', 'plan-setup':'确认纳管计划', 'plan-label-text':'节点名称', 'plan-role-text':'节点身份',
+    'plan-components-text':'组件', 'plan-component-help':'心跳为必需项。可选项会加入验收清单，读取目标机已运行的组件。',
+    'plan-issue':'生成一次性短码', 'plan-target':'连接并绑定目标机', 'plan-record-text':'纳管记录',
+    'plan-domain-text':'纳管域名', 'plan-copy-domain':'复制域名', 'plan-fragment-text':'目标机终端显示的配对标识',
+    'plan-bind':'确认绑定此节点', 'plan-result':'纳管回执', 'plan-revoke':'撤销短码', 'plan-renew':'为同一节点重发',
+    role:'公网 Linux · 受管节点', select:'选择节点身份', reporter:'心跳上报器 · 必需',
+    ssh:'原生 SSH · 本机观察', tailscaled:'Tailscale · 本机观察', cloudflared:'Cloudflare 隧道 · 本机观察',
+    reveal:'显示短码', hide:'隐藏短码', expires:'有效至', recover:'核对本次签发',
+    heartbeat:'首条鉴权心跳', waiting:'等待验证', observed:'观察时间', unavailable:'暂时无法更新纳管记录',
+    states:{ AWAITING_CONNECTION:'在目标机输入域名和短码。', AWAITING_CONFIRMATION:'请核对目标机终端的配对标识。',
+      BOUND:'已绑定，等待目标机领取。', CONSUMED:'短码已领取，组件状态以回执为准。', EXPIRED:'短码已过期。',
+      REVOKED:'短码已撤销。', LOCKED:'短码已锁定。' },
+    errors:{ PLAN_TARGET_MISMATCH:'未找到匹配的配对标识，请核对目标机终端。', PLAN_CHANGED:'纳管条件已变化，请重新打开面板后核对。' },
+  },
+  en: {
+    'plan-heading':'Enroll a node', 'plan-setup':'Review enrollment plan', 'plan-label-text':'Node name',
+    'plan-role-text':'Node identity', 'plan-components-text':'Components',
+    'plan-component-help':'Heartbeat is required. Optional components add existing local services to the verification list.',
+    'plan-issue':'Generate one-time code', 'plan-target':'Connect and bind target', 'plan-record-text':'Enrollment record',
+    'plan-domain-text':'Enrollment domain', 'plan-copy-domain':'Copy domain', 'plan-fragment-text':'Pairing identifier from target terminal',
+    'plan-bind':'Confirm this target', 'plan-result':'Enrollment receipts', 'plan-revoke':'Revoke code', 'plan-renew':'Reissue for same node',
+    role:'Public Linux · Managed node', select:'Choose node identity', reporter:'Heartbeat reporter · Required',
+    ssh:'Native SSH · Local observation', tailscaled:'Tailscale · Local observation', cloudflared:'Cloudflare Tunnel · Local observation',
+    reveal:'Show code', hide:'Hide code', expires:'Expires', recover:'Check this issuance',
+    heartbeat:'First authenticated heartbeat', waiting:'Awaiting evidence', observed:'Observed at', unavailable:'Enrollment records could not be refreshed',
+    states:{ AWAITING_CONNECTION:'Enter the domain and code on the target.', AWAITING_CONFIRMATION:'Check the pairing identifier on the target terminal.',
+      BOUND:'Target bound. Waiting for claim.', CONSUMED:'Code claimed. See the component receipts.',
+      EXPIRED:'Code expired.', REVOKED:'Code revoked.', LOCKED:'Code locked.' },
+    errors:{ PLAN_TARGET_MISMATCH:'No matching identifier. Check the target terminal.', PLAN_CHANGED:'The enrollment prerequisites changed. Reopen the panel to review.' },
+  },
+};
 const copy = {
   zh: { subtitle:'首次纳管与心跳状态 · 远程会话仍由原生 OpenSSH 提供', login:'连接控制面', connect:'连接', disconnect:'断开', refresh:'刷新',
     credential:'这里只接受 GhostFleet Operator / Read 访问令牌，不是 Cloudflare 或 SSH 凭据。令牌仅留在页面内存。',
@@ -44,6 +79,16 @@ const copy = {
 let lang = 'zh', token = '', access = null, installer = null, managedBootstrap = null, nodeOrigin = '', rows = [], requests = [], receivedAt = null;
 let authMode = null, loginStatus = FIRST_USE.CHECKING;
 let epoch = 0, session = new AbortController(), timer = null, busy = false;
+let planCapability = null, plans = null, planId = '', planMaterial = null, planExpiryTimer = null;
+let planAttempt = null;
+try { planAttempt = JSON.parse(sessionStorage.getItem(PLAN_ATTEMPT_KEY)); } catch { /* Recovery still works in memory. */ }
+function savePlanAttempt(value) {
+  planAttempt = value;
+  try {
+    if (value) sessionStorage.setItem(PLAN_ATTEMPT_KEY, JSON.stringify(value));
+    else sessionStorage.removeItem(PLAN_ATTEMPT_KEY);
+  } catch { /* A normal response does not depend on browser storage. */ }
+}
 const ticketAttemptKey = 'ghostfleet:initial-ticket-attempt';
 let ticketAttempt = null;
 try {
@@ -88,6 +133,7 @@ function controls() {
   text('managed-profile', t(managedBootstrap ? 'managedProfile' : 'managedUnavailable'));
   text('create-ticket', t(ticketAttempt ? 'retryTicket' : managed ? 'managedCreate' : 'create'));
   $('refresh').disabled = busy;
+  renderPlan();
 }
 function renderLogin() {
   const tokenMode = [FIRST_USE.TOKEN_REQUIRED, FIRST_USE.NOT_INITIALIZED].includes(loginStatus);
@@ -109,6 +155,8 @@ function translate() {
   text('reporter-profile', t('reporterProfile'));
   text('domain-label', t('domain'));
   $('columns').replaceChildren(...t('columns').map(v => { const th = document.createElement('th'); th.textContent = v; return th; }));
+  for (const [id, label] of Object.entries(planCopy[lang])) if (id.startsWith('plan-')) text(id, label);
+  if (planCapability) configurePlan();
   renderLogin(); render();
 }
 async function api(path, method = 'GET', body) {
@@ -136,6 +184,7 @@ function disconnect(status = authMode === 'cloudflare_access' ? FIRST_USE.DISCON
   epoch++; session.abort(); session = new AbortController(); clearTimeout(timer);
   token = ''; access = null; authMode = null; installer = null; managedBootstrap = null; nodeOrigin = '';
   rows = []; requests = []; receivedAt = null; busy = false;
+  planCapability = plans = null; planId = ''; clearPlanCode(); $('plan-fragment').value = '';
   $('token').value = ''; loginStatus = status;
   clearDelivery(); feedback(''); renderLogin(); render();
 }
@@ -157,12 +206,125 @@ async function refresh() {
         if (e === epoch) handleSessionFailure(error);
         return null;
       }) : null;
-    const [data, pending] = await Promise.all([inventory, pairing]);
+    const planInventory = planCapability ? api(PLAN_PATH).catch(error => {
+      if (e === epoch) handleSessionFailure(error);
+      return null;
+    }) : null;
+    const [data, pending, planData] = await Promise.all([inventory, pairing, planInventory]);
     if (e !== epoch) return;
-    rows = data.nodes; requests = pending?.requests ?? []; receivedAt = data.received_at; render(); feedback('');
+    rows = data.nodes; requests = pending?.requests ?? []; plans = planData?.plans ?? null;
+    receivedAt = data.received_at; render(); feedback(planCapability && !plans ? planCopy[lang].unavailable : '');
     return true;
-  } catch (error) { if (e === epoch && !handleSessionFailure(error)) feedback(t('stale') + ' ' + error.message); }
-  finally { if (e === epoch && access) { clearTimeout(timer); timer = setTimeout(refresh, 30000); } }
+  } catch (error) { if (e === epoch && !handleSessionFailure(error)) { plans = null; renderPlan(); feedback(t('stale') + ' ' + error.message); } }
+  finally {
+    if (e === epoch && access) {
+      clearTimeout(timer);
+      const awaiting = plans?.some(plan => ['AWAITING_CONNECTION', 'AWAITING_CONFIRMATION', 'BOUND'].includes(plan.state));
+      timer = setTimeout(refresh, awaiting ? 5000 : 30000);
+    }
+  }
+}
+
+function option(value, label) {
+  const item = document.createElement('option');
+  item.value = value; item.textContent = label; return item;
+}
+function configurePlan() {
+  const words = planCopy[lang], role = $('plan-role').value;
+  const selected = new Set(planComponents());
+  $('plan-role').replaceChildren(option('', words.select), option(planCapability.profile, words.role));
+  $('plan-role').value = role;
+  const component = (key, checked, required = false) => {
+    const label = document.createElement('label'), input = document.createElement('input');
+    input.type = 'checkbox'; input.value = key; input.checked = checked; input.disabled = required;
+    label.append(input, words[key]); return label;
+  };
+  $('plan-options').replaceChildren(component('reporter', true, true),
+    ...planCapability.optional.map(key => component(key, selected.has(key))));
+}
+function planComponents() {
+  return Array.from($('plan-options').querySelectorAll('input:checked')).filter(item => !item.disabled).map(item => item.value);
+}
+function clearPlanCode() {
+  clearTimeout(planExpiryTimer);
+  planMaterial = null;
+  text('plan-code', ''); $('plan-code').hidden = true;
+}
+function activePlan() {
+  return plans?.find(plan => plan.ticket_id === planId) ?? plans?.[0];
+}
+function renderPlan() {
+  $('plan-section').hidden = !planCapability || access !== 'operator';
+  if ($('plan-section').hidden) return;
+  const words = planCopy[lang], plan = activePlan();
+  $('plan-label').readOnly = busy || Boolean(planAttempt);
+  $('plan-role').disabled = busy || Boolean(planAttempt);
+  $('plan-components').disabled = busy || Boolean(planAttempt) || !$('plan-role').value;
+  $('plan-issue').disabled = busy || (!planAttempt && !$('plan-role').value);
+  text('plan-issue', words[planAttempt ? 'recover' : 'plan-issue']);
+  $('plan-progress').hidden = !plan;
+  if (!plan) return;
+  const open = ['AWAITING_CONNECTION','AWAITING_CONFIRMATION','BOUND'].includes(plan.state);
+  const live = open && Date.parse(plan.expires_at) > Date.now();
+  $('plan-record').replaceChildren(...plans.map(item => option(item.ticket_id, item.label)));
+  $('plan-record').value = plan.ticket_id;
+  text('plan-state', live || !open ? words.states[plan.state] : words.states.EXPIRED);
+  $('plan-domain-row').hidden = !live;
+  text('plan-domain', live ? new URL(nodeOrigin).host : '');
+  text('plan-expires', live ? words.expires + ' · ' + date(plan.expires_at) : '');
+  if (planMaterial && (!live || plan.state === 'BOUND' || planMaterial.ticket !== plan.ticket_id)) clearPlanCode();
+  $('plan-code-row').hidden = !planMaterial;
+  text('plan-reveal', words[$('plan-code').hidden ? 'reveal' : 'hide']);
+  $('plan-confirm').hidden = !live || plan.state !== 'AWAITING_CONFIRMATION';
+  $('plan-bind').disabled = busy;
+  $('plan-revoke').hidden = !live; $('plan-revoke').disabled = busy;
+  $('plan-renew').hidden = live; $('plan-renew').disabled = busy || Boolean(planAttempt);
+  const entries = [
+    words.heartbeat + ' · ' + (plan.first_heartbeat_at ? date(plan.first_heartbeat_at) : words.waiting),
+    ...plan.components.map(role => words[role] + ' · ' + (
+      plan.observed_at ? (t('states')[plan.observations[role]] ?? words.waiting) +
+        ' · ' + words.observed + ' ' + date(plan.observed_at) : words.waiting)),
+  ];
+  $('plan-evidence').replaceChildren(...entries.map(entry => {
+    const item = document.createElement('li'); item.textContent = entry; return item;
+  }));
+}
+async function changePlan(operation) {
+  if (!planCapability || busy || access !== 'operator') return;
+  const e = epoch; busy = true; controls();
+  try { await operation(e); }
+  catch (error) {
+    if (e === epoch && !handleSessionFailure(error)) feedback(planCopy[lang].errors[error.message] ?? (t('uncertain') + ' ' + error.message));
+  } finally { if (e === epoch) { busy = false; controls(); } }
+}
+function issuePlan(payload) {
+  return changePlan(async e => {
+    if (!planAttempt) savePlanAttempt({ ...payload, profile: planCapability.profile, revision: planCapability.revision,
+      attempt_id: crypto.randomUUID() });
+    clearPlanCode();
+    let issued;
+    try {
+      issued = await api(PLAN_PATH, 'POST', planAttempt);
+    } catch (error) {
+      if (e !== epoch) return;
+      if (['PLAN_CHANGED','INVALID_LABEL','LABEL_REQUIRED','INVALID_PLAN_COMPONENTS','ENROLLMENT_PLANS_BUSY',
+        'ENROLLMENT_PROFILE_CONFLICT'].includes(error.message)) savePlanAttempt(null);
+      if (error.message === 'ENROLLMENT_ATTEMPT_CONFLICT' && error.ticket?.ticket_id) {
+        planId = error.ticket.ticket_id; savePlanAttempt(null); await refresh();
+        feedback(t('ticketRecovered') + error.ticket.node_uid); return;
+      }
+      throw error;
+    }
+    if (e !== epoch) return;
+    planId = issued.ticket.ticket_id; $('plan-label').value = ''; $('plan-fragment').value = '';
+    savePlanAttempt(null);
+    if (issued.short_code) {
+      planMaterial = { ticket: planId, code: issued.short_code };
+      planExpiryTimer = setTimeout(() => { clearPlanCode(); renderPlan(); }, Math.max(0, Date.parse(issued.ticket.expires_at) - Date.now()));
+    }
+    await refresh();
+    if (e === epoch && !issued.short_code) feedback(t('ticketRecovered') + issued.ticket.node_uid);
+  });
 }
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 function installCommand(ticketId, replace = false) {
@@ -247,7 +409,6 @@ async function revoke(node) {
 function render() {
   const pairing = $('pairing-request');
   const selected = pairing.value;
-  const option = (value, name) => { const elm = document.createElement('option'); elm.value = value; elm.textContent = name; return elm; };
   pairing.replaceChildren(option('', t('selectRequest')), ...requests.map(v => option(v.request_id, v.request_id.slice(-12))));
   pairing.value = requests.some(v => v.request_id === selected) ? selected : '';
   text('summary',rows.filter(n=>n.presence==='ONLINE').length+' '+t('online')+' / '+rows.length+' '+t('total')+' · '+(access==='operator'?t('operator'):t('read')));
@@ -285,6 +446,8 @@ async function connect(entered = '') {
     authMode = cloudflareAccess ? 'cloudflare_access' : 'bearer';
     if (cloudflareAccess) token = '';
     access = data.access; installer = data.installer; managedBootstrap = data.managed_bootstrap ?? null; nodeOrigin = data.node_origin;
+    planCapability = data.managed_plan ?? null;
+    if (planCapability) configurePlan();
     renderLogin(); render();
     if (await refresh() && e === epoch && !installer && !managedBootstrap) feedback(t('noInstaller'));
   } catch (error) {
@@ -303,6 +466,48 @@ $('login-form').addEventListener('submit', event=>{
 $('disconnect').addEventListener('click',()=>disconnect());$('refresh').addEventListener('click',refresh);
 $('reconnect').addEventListener('click',()=>window.location.reload());
 $('enroll-form').addEventListener('submit',e=>{e.preventDefault();makeTicket(null);});
+$('plan-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (planAttempt || $('plan-role').value === MANAGED_PROFILE) {
+    void issuePlan({ label: $('plan-label').value.trim(), components: planComponents() });
+  }
+});
+$('plan-role').addEventListener('change', renderPlan);
+$('plan-record').addEventListener('change', () => { planId = $('plan-record').value; $('plan-fragment').value = ''; renderPlan(); });
+$('plan-reveal').addEventListener('click', () => {
+  if (!planMaterial) return;
+  $('plan-code').hidden = !$('plan-code').hidden;
+  text('plan-code', $('plan-code').hidden ? '' : planMaterial.code);
+  renderPlan();
+});
+$('plan-copy-domain').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('plan-domain').textContent); }
+  catch { feedback('CLIPBOARD_UNAVAILABLE'); }
+});
+$('plan-confirm').addEventListener('submit', e => {
+  e.preventDefault();
+  const plan = activePlan(), fragment = $('plan-fragment').value.trim();
+  if (!plan || plan.state !== 'AWAITING_CONFIRMATION' || !/^[0-9a-f]{12}$/i.test(fragment)) return;
+  void changePlan(async requestEpoch => {
+    await api(PLAN_PATH + '/' + plan.ticket_id + '/confirm', 'POST', { revision: plan.revision, request_fragment: fragment });
+    if (requestEpoch !== epoch) return;
+    $('plan-fragment').value = ''; clearPlanCode(); await refresh();
+  });
+});
+$('plan-revoke').addEventListener('click', () => {
+  const plan = activePlan();
+  if (!plan || !confirm(planCopy[lang]['plan-revoke'] + ' · ' + plan.label + '?')) return;
+  void changePlan(async requestEpoch => {
+    await api('/v0/enrollment-tickets/' + plan.ticket_id + '/revoke','POST',{});
+    if (requestEpoch === epoch) { clearPlanCode(); await refresh(); }
+  });
+});
+$('plan-renew').addEventListener('click', () => {
+  const plan = activePlan();
+  if (plan && confirm(planCopy[lang]['plan-renew'] + ' · ' + plan.label + '?')) {
+    void issuePlan({ node_uid: plan.node_uid, components: plan.components });
+  }
+});
 $('enrollment-profile').addEventListener('change',controls);
 $('pairing-request').addEventListener('change',render);
 $('hide-delivery').addEventListener('click',clearDelivery);

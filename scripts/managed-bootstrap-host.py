@@ -12,7 +12,7 @@ import heartbeat
 
 
 PAIR = re.compile(r'[0-9a-f]{64}')
-CODE = re.compile(r'[0-9A-HJKMNP-TV-Z]{6}', re.ASCII | re.IGNORECASE)
+CODE = re.compile(r'(?:[0-9A-HJKMNP-TV-Z]{6}|[0-9A-HJKMNP-TV-Z]{10})', re.ASCII | re.IGNORECASE)
 PROOF_FIELDS = {'request_id', 'request_secret', 'short_code'}
 MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE'
 
