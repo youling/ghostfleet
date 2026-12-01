@@ -1,7 +1,7 @@
 // The existing node_uid and ghostfleet-state remain canonical. Presence is a
 // reporting projection, not a promotion to NodeLifecycle.ACTIVE or SSH access.
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { revokeLegacyTickets, revokeNextgenInvitations, revokeReporting } from './enrollment.js';
+import { MAX_NODES, revokeLegacyTickets, revokeNextgenInvitations, revokeReporting } from './enrollment.js';
 
 const UUID_V4 = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const UID = new RegExp('^node-' + UUID_V4 + '$');
@@ -17,6 +17,10 @@ const SHORT_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const TICKET_TTL_MS = 600_000;
 const MAX_PAIRING_REQUESTS = 128;
 const MAX_RETAINED_MANAGED_DECISION_PINS = 4;
+const PLAN_CODE_LENGTH = 10;
+const MAX_OPEN_PLANS = 16;
+const MAX_PLAN_CONNECTIONS = 5;
+const PLAN_PATH = '/v0/enrollment-plans';
 const validManagedPin = pin => typeof pin === 'string' && pin.length === 64 && /^[0-9a-f]{64}$/.test(pin);
 const own = (o, k) => o && Object.hasOwn(o, k);
 const digest = s => createHash('sha256').update(s).digest('hex');
@@ -32,6 +36,45 @@ function shape(value, allowed, required = allowed) {
 function equalDigest(secret, expected) {
   if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/.test(expected)) return false;
   return timingSafeEqual(Buffer.from(digest(secret), 'hex'), Buffer.from(expected, 'hex'));
+}
+export function managedPlanOptions(pin) {
+  if (!validManagedPin(pin)) return null;
+  return { profile: MANAGED_PROFILE, role: 'managed', platform: 'linux',
+    required: ['reporter'], optional: ROLES, mode: 'observe_existing',
+    revision: digest(JSON.stringify(['ghostfleet-managed-plan/v1', pin, ROLES])),
+    bootstrap_sha256: pin, short_code_length: PLAN_CODE_LENGTH };
+}
+
+const pendingTicket = (ticket, now) => ticket.state === 'ISSUED' && Date.parse(ticket.expires_at) > now;
+
+function planView(ticket, node, now) {
+  const ready = ticket.state === 'CONSUMED' && node?.managed_enrollment?.claimed_ticket_id === ticket.ticket_id &&
+    node.reporting?.registered_at === ticket.claimed_at && !node.reporting?.revoked_at;
+  const report = ready ? node.reporting.last_report : null;
+  const state = ticket.state === 'ISSUED' ? (
+    !pendingTicket(ticket, now) ? 'EXPIRED' : ticket.request_id ? 'BOUND' :
+      ticket.plan.connections.length ? 'AWAITING_CONFIRMATION' : 'AWAITING_CONNECTION'
+  ) : ticket.state;
+  return {
+    ...managedDelivery(ticket, null).ticket, label: node.label ?? node.node_id, state,
+    revision: ticket.plan.revision, components: ticket.plan.components,
+    waiting_targets: state === 'AWAITING_CONFIRMATION' ? ticket.plan.connections.length : 0,
+    first_heartbeat_at: report ? ticket.plan.first_heartbeat_at ?? null : null,
+    observations: Object.fromEntries(ticket.plan.components.map(role => [role, report?.services?.[role] ?? 'unknown'])),
+    observed_at: report ? node.reporting.last_seen_at : null,
+  };
+}
+
+function verifiedPair(body) {
+  if (typeof body.request_id !== 'string' || typeof body.request_secret !== 'string' ||
+      !PAIR.test(body.request_id) || !PAIR.test(body.request_secret) ||
+      !equalDigest(body.request_secret, body.request_id)) reject('ENROLLMENT_REQUEST_INVALID', 403);
+  return body.request_id;
+}
+
+function managedCode(value, length) {
+  const code = typeof value === 'string' && /^[A-Za-z0-9]+$/.test(value) ? value.toUpperCase() : '';
+  return code.length === length && [...code].every(char => SHORT_CODE_ALPHABET.includes(char)) ? code : null;
 }
 export function presence(node, now = Date.now()) {
   const p = node.reporting;
@@ -99,7 +142,7 @@ export function readManagedPanelDecision(state, nodeUid, ticketId, bootstrapSha,
   const ticket = state.managed_enrollment_tickets?.[ticketId];
   if (node?.managed_enrollment?.claimed_ticket_id !== ticketId || !node.reporting?.digest || node.reporting.revoked_at ||
       ticket?.node_uid !== nodeUid || ticket.state !== 'CONSUMED' || ticket.profile !== MANAGED_PROFILE ||
-      !ticket.claimed_at || node.reporting?.registered_at !== ticket.claimed_at) return denied;
+      !ticket.claimed_at || ticket.plan || node.reporting?.registered_at !== ticket.claimed_at) return denied;
   const ticketPin = ticket.bootstrap_sha256;
   if (!validManagedPin(ticketPin)) return denied;
   if (ticketPin !== bootstrapSha && (!Array.isArray(retainedPins) || retainedPins.length > MAX_RETAINED_MANAGED_DECISION_PINS ||
@@ -115,7 +158,7 @@ export function readManagedPanelDecision(state, nodeUid, ticketId, bootstrapSha,
 // Synchronous mutation, called once per durable storage transaction attempt.
 // There are no network/provider effects here. Responses are returned only after commit.
 export function dispatch(input, state, now = Date.now()) {
-  const { method, path, body, authorization = '', access = null, managedBootstrapSha = null } = input;
+  const { method, path, body, authorization = '', access = null, managedBootstrapSha = null, panelFirst = false } = input;
   const ok = (data = {}, dirty = false, status = 200) => ({ status, dirty, data: { ok: true, ...data } });
   try {
     if (path.startsWith('/v0/')) {
@@ -125,6 +168,60 @@ export function dispatch(input, state, now = Date.now()) {
     if (method === 'GET' && path === '/v0/nodes') {
       return ok({ nodes: Object.values(state.nodes ?? {}).map(n => ({ ...publicNode(n, now),
         ...managedEnrollment(state, n, now) })), received_at: iso(now) });
+    }
+    if (path === PLAN_PATH || path.startsWith(PLAN_PATH + '/')) {
+      if (!panelFirst) reject('NOT_FOUND', 404);
+      if (access !== 'operator') reject('READ_ONLY_CREDENTIAL', 403);
+    }
+    const managedTickets = state.managed_enrollment_tickets ?? {};
+    if (method === 'GET' && path === PLAN_PATH) {
+      return ok({ plans: Object.values(managedTickets).filter(t => t.plan && own(state.nodes, t.node_uid) &&
+        state.nodes[t.node_uid].managed_enrollment?.ticket_id === t.ticket_id)
+        .sort((a, b) => Number(pendingTicket(b, now)) - Number(pendingTicket(a, now)) ||
+          b.created_at.localeCompare(a.created_at)).slice(0, MAX_OPEN_PLANS)
+        .map(t => planView(t, state.nodes[t.node_uid], now)) });
+    }
+    const confirm = /^\/v0\/enrollment-plans\/([^/]+)\/confirm$/.exec(path);
+    if (method === 'POST' && confirm) {
+      shape(body, ['revision', 'request_fragment']);
+      const ticket = managedTickets[confirm[1]];
+      if (!TICKET.test(confirm[1]) || !ticket?.plan || !pendingTicket(ticket, now)) reject('PLAN_NOT_OPEN', 409);
+      if (body.revision !== ticket.plan.revision || body.revision !== managedPlanOptions(managedBootstrapSha)?.revision) {
+        reject('PLAN_CHANGED', 409);
+      }
+      const fragment = typeof body.request_fragment === 'string' ? body.request_fragment.toLowerCase() : '';
+      const matching = /^[0-9a-f]{12}$/.test(fragment)
+        ? ticket.plan.connections.filter(id => id.endsWith(fragment)) : [];
+      if (matching.length !== 1) reject('PLAN_TARGET_MISMATCH', 409);
+      const [requestId] = matching;
+      if (ticket.request_id) {
+        if (ticket.request_id !== requestId) reject('PLAN_ALREADY_BOUND', 409);
+        return ok({ plan: planView(ticket, nodeAt(state, ticket.node_uid), now) });
+      }
+      const existingPair = state.managed_enrollment_requests?.[requestId];
+      if (existingPair?.ticket_id) reject('PLAN_TARGET_UNAVAILABLE', 409);
+      (state.managed_enrollment_requests ??= {})[requestId] = {
+        ticket_id: ticket.ticket_id, expires_at: ticket.expires_at,
+      };
+      ticket.request_id = requestId;
+      ticket.plan.connections = [requestId];
+      return ok({ plan: planView(ticket, nodeAt(state, ticket.node_uid), now) }, true);
+    }
+    if (method === 'POST' && ['/v1/managed-enrollment/connect', '/v1/managed-enrollment/status'].includes(path)) {
+      if (!panelFirst) reject('NOT_FOUND', 404);
+      shape(body, ['short_code', 'request_id', 'request_secret']);
+      const requestId = verifiedPair(body);
+      const code = managedCode(body.short_code, PLAN_CODE_LENGTH);
+      const t = code && Object.values(managedTickets).find(ticket =>
+        ticket.plan && pendingTicket(ticket, now) && equalDigest(code, ticket.code_digest) &&
+        ticket.bootstrap_sha256 === managedBootstrapSha);
+      if (!t || (t.request_id && t.request_id !== requestId)) reject('PLAN_UNAVAILABLE', 409);
+      if (t.plan.connections.includes(requestId)) {
+        return ok({ state: t.request_id ? 'BOUND' : 'AWAITING_CONFIRMATION', expires_at: t.expires_at });
+      }
+      if (path.endsWith('/status') || t.plan.connections.length >= MAX_PLAN_CONNECTIONS) reject('PLAN_UNAVAILABLE', 409);
+      t.plan.connections.push(requestId);
+      return ok({ state: 'AWAITING_CONFIRMATION', expires_at: t.expires_at }, true, 201);
     }
     if (method === 'GET' && path === '/v0/managed-enrollment-requests') {
       if (access !== 'operator') reject('READ_ONLY_CREDENTIAL', 403);
@@ -148,12 +245,23 @@ export function dispatch(input, state, now = Date.now()) {
       state.managed_enrollment_requests = current;
       return ok({ expires_at }, true, 201);
     }
-    if (method === 'POST' && path === '/v0/enrollment-tickets') {
-      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id'], []);
+    const issuingPlan = path === PLAN_PATH;
+    if (method === 'POST' && (path === '/v0/enrollment-tickets' || issuingPlan)) {
+      shape(body, issuingPlan
+        ? ['label', 'node_uid', 'attempt_id', 'profile', 'revision', 'components']
+        : ['label', 'node_uid', 'attempt_id', 'profile', 'request_id'], []);
       const managed = body.profile === MANAGED_PROFILE;
       if (own(body, 'profile') && !managed) reject('INVALID_ENROLLMENT_PROFILE');
-      if (managed ? typeof body.request_id !== 'string' || !PAIR.test(body.request_id) : own(body, 'request_id')) {
+      if (!issuingPlan && (managed ? typeof body.request_id !== 'string' || !PAIR.test(body.request_id) : own(body, 'request_id'))) {
         reject('ENROLLMENT_REQUEST_INVALID');
+      }
+      let plan;
+      if (issuingPlan) {
+        if (!validManagedPin(body.revision)) reject('PLAN_CHANGED', 409);
+        if (!managed || !Array.isArray(body.components) || body.components.length > ROLES.length ||
+            new Set(body.components).size !== body.components.length ||
+            body.components.some(role => !ROLES.includes(role))) reject('INVALID_PLAN_COMPONENTS');
+        plan = { revision: body.revision, components: ROLES.filter(role => body.components.includes(role)), connections: [] };
       }
       if (body.node_uid !== undefined && (typeof body.node_uid !== 'string' || !UID.test(body.node_uid))) reject('INVALID_NODE_UID');
       const label = typeof body.label === 'string' ? body.label.trim() : undefined;
@@ -171,8 +279,10 @@ export function dispatch(input, state, now = Date.now()) {
           // The enrollment code was delivered once. A replay only recovers the original identity.
           const priorManaged = prior.profile === MANAGED_PROFILE;
           const delivery = (priorManaged ? managedDelivery : ticketDelivery)(prior, null);
+          const sameTarget = prior.plan ? issuingPlan : prior.request_id === body.request_id;
           if (priorManaged !== managed || prior.attempt_label !== label || prior.attempt_node_uid !== body.node_uid ||
-              prior.request_id !== body.request_id) {
+              !sameTarget || Boolean(prior.plan) !== issuingPlan ||
+              (issuingPlan && (prior.plan.revision !== plan.revision || prior.plan.components.join(',') !== plan.components.join(',')))) {
             return { status: 409, dirty: false, data: {
               ok: false, error: 'ENROLLMENT_ATTEMPT_CONFLICT', ...delivery,
             } };
@@ -185,18 +295,31 @@ export function dispatch(input, state, now = Date.now()) {
       const uid = body.node_uid ?? 'node-' + randomUUID();
       const existing = body.node_uid ? nodeAt(state, uid) : null;
       if (existing?.managed_enrollment && !managed) reject('ENROLLMENT_PROFILE_CONFLICT', 409);
+      if (issuingPlan && existing && !managedTickets[existing.managed_enrollment?.ticket_id]?.plan) {
+        reject('ENROLLMENT_PROFILE_CONFLICT', 409);
+      }
+      if (issuingPlan && plan.revision !== managedPlanOptions(managedBootstrapSha)?.revision) reject('PLAN_CHANGED', 409);
       if (managed && !managedBootstrapSha) reject('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
-      const pairing = managed ? state.managed_enrollment_requests?.[body.request_id] : null;
-      if (managed && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
+      if (issuingPlan && (!existing && Object.keys(state.nodes ?? {}).length >= MAX_NODES ||
+          Object.values(managedTickets).filter(t => t.plan && t.node_uid !== uid && pendingTicket(t, now)).length >= MAX_OPEN_PLANS)) {
+        reject('ENROLLMENT_PLANS_BUSY', 429);
+      }
+      const pairing = managed && !issuingPlan ? state.managed_enrollment_requests?.[body.request_id] : null;
+      if (managed && !issuingPlan && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
         reject('ENROLLMENT_REQUEST_UNAVAILABLE', 409);
       }
       const ticketId = 'ticket-' + randomUUID();
-      const code = managed ? Array.from({ length: 6 }, () => SHORT_CODE_ALPHABET[randomInt(SHORT_CODE_ALPHABET.length)]).join('')
+      const code = managed ? Array.from({ length: plan ? PLAN_CODE_LENGTH : 6 },
+        () => SHORT_CODE_ALPHABET[randomInt(SHORT_CODE_ALPHABET.length)]).join('')
         : String(randomInt(100_000_000)).padStart(8, '0');
+      if (plan && Object.values(managedTickets).some(t => t.plan && pendingTicket(t, now) && equalDigest(code, t.code_digest))) {
+        reject('PLAN_CODE_COLLISION', 503);
+      }
       const ticket = { ticket_id: ticketId, node_uid: uid, code_digest: digest(code),
         state: 'ISSUED', created_at: iso(now), expires_at: iso(now + TICKET_TTL_MS), failed_claims: 0,
         ...(attempt ? { attempt_id: attempt, attempt_label: label } : {}),
-        ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha, request_id: body.request_id,
+        ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha,
+          ...(plan ? { plan } : { request_id: body.request_id }),
           ...(body.node_uid ? { attempt_node_uid: body.node_uid } : {}) } : {}) };
       state.nodes ??= {};
       const tickets = managed ? (state.managed_enrollment_tickets ??= {}) : (state.presence_tickets ??= {});
@@ -240,22 +363,21 @@ export function dispatch(input, state, now = Date.now()) {
           (typeof body.expected_node_uid !== 'string' || !UID.test(body.expected_node_uid))) reject('INVALID_NODE_UID');
       let t;
       if (managedClaim) {
-        if (typeof body.request_id !== 'string' || typeof body.request_secret !== 'string' ||
-            !PAIR.test(body.request_id) || !PAIR.test(body.request_secret) ||
-            !equalDigest(body.request_secret, body.request_id)) reject('ENROLLMENT_REQUEST_INVALID', 403);
-        const pair = state.managed_enrollment_requests?.[body.request_id];
+        const requestId = verifiedPair(body);
+        const pair = state.managed_enrollment_requests?.[requestId];
         t = state.managed_enrollment_tickets?.[pair?.ticket_id];
         if (t?.request_id !== body.request_id) reject('ENROLLMENT_REQUEST_UNAVAILABLE', 409);
       } else {
         t = TICKET.test(match[1]) && state.presence_tickets?.[match[1]];
       }
       if (!t) reject('TICKET_NOT_FOUND', 404);
+      if (t.plan && !panelFirst) reject('PLAN_UNAVAILABLE', 409);
       if (t.state !== 'ISSUED') reject('TICKET_NOT_CLAIMABLE', 409);
       if (Date.parse(t.expires_at) <= now) { t.state = 'EXPIRED'; t.code_digest = null; reject('TICKET_EXPIRED', 410, true); }
       if (managedClaim && (!managedBootstrapSha || managedBootstrapSha !== t.bootstrap_sha256)) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
       const candidate = typeof body.short_code === 'string' ? body.short_code : '';
-      const code = managedClaim && /^[A-Za-z0-9]{6}$/.test(candidate) ? candidate.toUpperCase() : candidate;
-      const valid = managedClaim ? code.length === 6 && [...code].every(char => SHORT_CODE_ALPHABET.includes(char)) : /^[0-9]{8}$/.test(code);
+      const code = managedClaim ? managedCode(candidate, t.plan ? PLAN_CODE_LENGTH : 6) : candidate;
+      const valid = managedClaim ? code !== null : /^[0-9]{8}$/.test(code);
       if (!valid || !equalDigest(code, t.code_digest)) {
         t.failed_claims++;
         if (t.failed_claims >= 5) { t.state = 'LOCKED'; t.code_digest = null; }
@@ -285,6 +407,10 @@ export function dispatch(input, state, now = Date.now()) {
       const node = reportingAuth(state, match[1], authorization);
       const report = validateReport(body);
       node.reporting.last_report = report; node.reporting.last_seen_at = iso(now);
+      const claimed = managedTickets[node.managed_enrollment?.claimed_ticket_id];
+      if (claimed?.plan && claimed.claimed_at === node.reporting.registered_at) {
+        claimed.plan.first_heartbeat_at ??= node.reporting.last_seen_at;
+      }
       return ok({ node_uid: node.node_uid, received_at: iso(now) }, true);
     }
     reject('NOT_FOUND', 404);

@@ -83,7 +83,8 @@ export default { async fetch(request, env, ctx) {
         managed_path = '/bootstrap/' + managed_pin + '.managed.sh'
         config['vars'].update(GHOSTFLEET_PANEL_ORIGIN=origin, GHOSTFLEET_NODE_ORIGIN=origin,
                               GHOSTFLEET_OPERATOR_TOKEN=operator, GHOSTFLEET_READ_TOKEN=reader,
-                              GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256=managed_pin, NEXTGEN_LOCAL_TEST='1')
+                              GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256=managed_pin, NEXTGEN_LOCAL_TEST='1',
+                              GHOSTFLEET_PANEL_FIRST_ENROLLMENT='1')
         config_path = run / 'wrangler.json'
         config_path.write_text(json.dumps(config)); config_path.chmod(0o600)
         # No provider/account credential environment or native owner config.
@@ -280,6 +281,39 @@ export default { async fetch(request, env, ctx) {
             n = current(uid)
             assert n['presence'] == 'REVOKED' and n['last_seen_at'] == frozen
             check('revocation_rejects_report_no_last_seen_update')
+            plan_path = '/v0/enrollment-plans'
+            options = access['managed_plan']
+            assert discovery['panel_first'] is True and options['mode'] == 'observe_existing'
+            plan_body = {'label': 'synthetic-panel-first', 'profile': options['profile'], 'revision': options['revision'],
+                         'attempt_id': str(uuid.uuid4()), 'components': ['tailscaled']}
+            assert api(plan_path, plan_body, token=reader)[0] == 403
+            status, issued = api(plan_path, plan_body)
+            assert status == 201 and len(issued['short_code']) == options['short_code_length']
+            assert api(plan_path, plan_body)[1]['short_code'] is None
+            plan_uid = issued['ticket']['node_uid']
+            secret = uuid.uuid4().hex + uuid.uuid4().hex
+            pair = sha256(secret.encode()).hexdigest()
+            proof = {'request_id': pair, 'request_secret': secret, 'short_code': issued['short_code']}
+            ingress = '/v1/managed-enrollment/'
+            confirm_path = plan_path + '/' + issued['ticket']['ticket_id'] + '/confirm'
+            assert api(ingress + 'connect', proof, token='')[1]['state'] == 'AWAITING_CONFIRMATION'
+            assert api(ingress + 'claim', proof, token='')[0] == 409
+            confirmed = api(confirm_path, {'revision': options['revision'], 'request_fragment': pair[-12:]})
+            assert confirmed[1]['plan']['state'] == 'BOUND'
+            assert api(ingress + 'status', proof, token='')[1]['state'] == 'BOUND'
+            status, joined = api(ingress + 'claim', proof, token='')
+            assert status == 200 and joined['node_uid'] == plan_uid
+            assert api(ingress + 'claim', proof, token='')[0] == 409
+            before_report = api(plan_path)[1]['plans'][0]
+            assert before_report['state'] == 'CONSUMED' and before_report['first_heartbeat_at'] is None
+            credential.write_text(json.dumps({'origin': origin, 'node_uid': plan_uid,
+                'reporting_token': joined['reporting_token'],
+                'units': {'ssh': 'ssh.service', 'cloudflared': absent_unit, 'tailscaled': 'tailscaled.service'}}))
+            assert_reporter_ok(subprocess.run(command, capture_output=True, text=True, timeout=35))
+            plan = api(plan_path)[1]['plans'][0]
+            assert plan['first_heartbeat_at'] and plan['node_uid'] == plan_uid and list(plan['observations']) == ['tailscaled']
+            assert issued['short_code'] not in json.dumps(plan) and secret not in json.dumps(plan)
+            check('panel_first_bind_claim_and_selected_component_heartbeat')
             if args.with_user_systemd:
                 ctl('stop', timer, service)
                 records = journal()

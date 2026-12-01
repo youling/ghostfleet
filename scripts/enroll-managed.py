@@ -12,12 +12,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 
 DOMAIN = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 CODE = re.compile(r'[0-9A-HJKMNP-TV-Z]{6}', re.ASCII | re.IGNORECASE)
+PLAN_CODE = re.compile(r'[0-9A-HJKMNP-TV-Z]{10}', re.ASCII | re.IGNORECASE)
 DISCOVERY = '/.well-known/ghostfleet-enrollment'
 MAX_BOOTSTRAP_BYTES = 262144
 TRUST_FILE = Path('/etc/ghostfleet/enrollment-trust.json')
@@ -86,17 +88,42 @@ def metadata(raw):
             raise ValueError()
     except (KeyError, TypeError, ValueError, EnrollmentError):
         raise EnrollmentError('INVALID_ENROLLMENT_METADATA') from None
-    return node_origin, pin, artifact['url']
+    return node_origin, pin, artifact['url'], document.get('panel_first') is True
 
 
-def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run):
+def wait_for_confirmation(opener, origin, proof, show_request):
+    endpoint = origin + '/v1/managed-enrollment/'
+
+    def exchange(action):
+        try:
+            receipt = json.loads(download(opener, endpoint + action, 4096, proof))
+            if receipt['ok'] is True and receipt['state'] in ('AWAITING_CONFIRMATION', 'BOUND'):
+                return receipt['state']
+        except (KeyError, TypeError, ValueError):
+            pass
+        raise EnrollmentError('INVALID_PAIRING_RESPONSE')
+
+    state = exchange('connect')
+    if state == 'BOUND':
+        return
+    show_request(proof['request_id'][-12:])
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        time.sleep(6)
+        if exchange('status') == 'BOUND':
+            return
+    raise EnrollmentError('PANEL_CONFIRMATION_TIMEOUT')
+
+
+def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, legacy=False):
     enrollment_origin = origin_for(domain)
     expected_node_origin = trusted.get(enrollment_origin)
     if expected_node_origin is None:
         raise EnrollmentError('UNTRUSTED_ENROLLMENT_DOMAIN')
     if opener is None:
         opener = urllib.request.build_opener(NoRedirect())
-    node_origin, pin, url = metadata(download(opener, expected_node_origin + DISCOVERY, 4096))
+    node_origin, pin, url, panel_first = metadata(download(opener, expected_node_origin + DISCOVERY, 4096))
+    panel_first = panel_first and not legacy
     if node_origin != expected_node_origin:
         raise EnrollmentError('UNTRUSTED_NODE_ORIGIN')
     script = download(opener, url, MAX_BOOTSTRAP_BYTES)
@@ -104,22 +131,26 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
         raise EnrollmentError('MANAGED_BOOTSTRAP_DIGEST_MISMATCH')
     secret = secrets.token_hex(32)
     request_id = hashlib.sha256(secret.encode('ascii')).hexdigest()
-    registered = download(opener, node_origin + '/v1/managed-enrollment/requests', 4096, {'request_id': request_id})
-    try:
-        if json.loads(registered)['ok'] is not True:
-            raise ValueError()
-    except (KeyError, TypeError, ValueError):
-        raise EnrollmentError('ENROLLMENT_REQUEST_NOT_REGISTERED') from None
-    show_request(request_id[-12:])
+    if not panel_first:
+        registered = download(opener, node_origin + '/v1/managed-enrollment/requests', 4096, {'request_id': request_id})
+        try:
+            if json.loads(registered)['ok'] is not True:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise EnrollmentError('ENROLLMENT_REQUEST_NOT_REGISTERED') from None
+        show_request(request_id[-12:])
     code = read_code().strip()
-    if not CODE.fullmatch(code):
+    if not (PLAN_CODE if panel_first else CODE).fullmatch(code):
         raise EnrollmentError('INVALID_SHORT_CODE')
+    proof = {'request_id': request_id, 'request_secret': secret, 'short_code': code.upper()}
+    if panel_first:
+        wait_for_confirmation(opener, node_origin, proof, show_request)
     with tempfile.TemporaryDirectory(prefix='ghostfleet-enroll-') as temporary:
         path = Path(temporary) / 'managed-bootstrap.sh'
         path.write_bytes(script)
         path.chmod(0o600)
         # No credential in environment, argv, or a persistent file.
-        payload = json.dumps({'request_id': request_id, 'request_secret': secret, 'short_code': code.upper()})
+        payload = json.dumps(proof)
         result = launch(['/bin/sh', str(path), '--origin', node_origin], input=payload + '\n', text=True,
             env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
         if result.returncode:
@@ -127,12 +158,16 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy-pairing', action='store_true', help='Use a device request before the panel issues a code')
+    args = parser.parse_args()
     try:
         if not hasattr(os, 'geteuid') or os.geteuid() != 0 or not sys.stdin.isatty():
             raise EnrollmentError('TRUSTED_ROOT_TERMINAL_REQUIRED')
         enroll(input('纳管域名 / Enrollment domain: '), lambda: getpass.getpass('短码 / Short code: '),
-            lambda identifier: print('请在面板选择此配对请求 / Select this pairing request in the Panel: ' + identifier),
-            trusted=trusted_origins())
+            lambda identifier: print('请在面板核对配对标识 / Verify this pairing identifier in the Panel: ' + identifier),
+            trusted=trusted_origins(), legacy=args.legacy_pairing)
     except (EnrollmentError, EOFError, KeyboardInterrupt) as error:
         print('GF_ENROLL_ERROR ' + (str(error) if isinstance(error, EnrollmentError) else 'CANCELLED'), file=sys.stderr)
         return 1

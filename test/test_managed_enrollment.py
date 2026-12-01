@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 module_path = Path(__file__).resolve().parents[1] / 'scripts/enroll-managed.py'
@@ -19,15 +20,19 @@ class EnrollmentTest(unittest.TestCase):
     trusted = {panel: node}
     script = b'#!/bin/sh\nexit 1\n'
 
-    def opener(self, *, script_body=None, request_result=b'{"ok": true}', advertised_origin=None):
+    def opener(self, *, script_body=None, request_result=b'{"ok": true}', advertised_origin=None, panel_first=False):
         pin = hashlib.sha256(self.script).hexdigest()
         url = self.node + '/bootstrap/' + pin + '.managed.sh'
         advertised_origin = advertised_origin or self.node
         response = {'ok': True, 'protocol': 'ghostfleet-managed-enrollment/v1', 'node_origin': advertised_origin,
                     'artifact': {'sha256': pin, 'url': advertised_origin + '/bootstrap/' + pin + '.managed.sh'}}
+        if panel_first:
+            response['panel_first'] = True
         files = {self.node + wizard.DISCOVERY: json.dumps(response).encode(),
                  url: self.script if script_body is None else script_body,
-                 self.node + '/v1/managed-enrollment/requests': request_result}
+                 self.node + '/v1/managed-enrollment/requests': request_result,
+                 self.node + '/v1/managed-enrollment/connect': b'{"ok": true, "state":"AWAITING_CONFIRMATION"}',
+                 self.node + '/v1/managed-enrollment/status': b'{"ok": true, "state":"BOUND"}'}
         calls = []
 
         def open_url(request, timeout):
@@ -59,6 +64,35 @@ class EnrollmentTest(unittest.TestCase):
 
         wizard.enroll('Panel.Example.Invalid', lambda: 'ab2xy3', shown.append, trusted=self.trusted, opener=opener, launch=launch)
         self.assertEqual(calls[0][0], self.node + wizard.DISCOVERY)
+
+    def test_panel_first_enters_code_before_pairing_and_waits_for_verified_binding(self):
+        opener, calls = self.opener(panel_first=True)
+        shown = []
+
+        def enter():
+            self.assertEqual(len(calls), 2)
+            return 'ab2xy3cd45'
+
+        def launch(argv, *, input, text, env):
+            paths = [url.rsplit('/', 1)[-1] for url, _ in calls]
+            self.assertEqual(paths[-2:], ['connect', 'status'])
+            proof = json.loads(input)
+            self.assertEqual(proof, json.loads(calls[-1][1]))
+            self.assertEqual(proof['short_code'], 'AB2XY3CD45')
+            self.assertEqual(shown, [proof['request_id'][-12:]])
+            self.assertNotIn(proof['short_code'], ' '.join(argv))
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(wizard.time, 'sleep'):
+            wizard.enroll('panel.example.invalid', enter, shown.append,
+                          trusted=self.trusted, opener=opener, launch=launch)
+
+    def test_enabled_deployment_can_keep_the_existing_device_first_workflow(self):
+        opener, calls = self.opener(panel_first=True)
+        wizard.enroll('panel.example.invalid', lambda: 'AB2XY3', lambda _: None,
+                      trusted=self.trusted, opener=opener, legacy=True,
+                      launch=lambda *args, **kwargs: SimpleNamespace(returncode=0))
+        self.assertTrue(calls[-1][0].endswith('/requests'))
 
     def test_wrong_digest_stops_before_pairing_or_prompt(self):
         opener, calls = self.opener(script_body=b'wrong bytes')
