@@ -10,6 +10,7 @@ import sys
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native
@@ -81,6 +82,74 @@ class NativeTest(unittest.TestCase):
             native.publish(output, endpoint, "unused")
             native.publish(output, endpoint, "unused", include_k3s=True)
         self.assertEqual([item.args[2] for item in request.call_args_list], [compute, enriched])
+
+    def test_cluster_readiness_is_bound_to_tls_and_the_namespace_uid(self):
+        cluster = str(uuid4())
+        binding = {"kubeconfig": "unused", "context": "fixture", "cluster_uid": cluster, "datastore": "sqlite"}
+        success = lambda body: SimpleNamespace(returncode=0, stdout=body, stderr=b"")
+        config = success(b'{"clusters":[{"cluster":{"server":"https://api.example.invalid:6443"}}]}')
+        pin = success(json.dumps({"metadata": {"uid": cluster}}).encode())
+        answers = [
+            (success(b"ok"), "READY"),
+            (SimpleNamespace(returncode=1, stderr=b"Error from server (InternalError): not ready"), "UNAVAILABLE"),
+            (SimpleNamespace(returncode=1, stderr=b"Unable to connect"), "UNKNOWN"),
+        ]
+        for readiness, verdict in answers:
+            with self.subTest(verdict=verdict), patch.object(native, "read"), patch.object(native, "kube", return_value=[]), \
+                    patch.object(native, "command", side_effect=[config, pin, readiness]):
+                report = native.kubernetes_control_plane(binding, self.now)
+                self.assertEqual(report["verdict"], verdict)
+                self.assertEqual(report["cluster_control_plane"]["datastore"], "sqlite")
+        wrong = success(json.dumps({"metadata": {"uid": str(uuid4())}}).encode())
+        with patch.object(native, "read"), patch.object(native, "kube", return_value=[]), \
+                patch.object(native, "command", side_effect=[config, wrong]) as call:
+            reading = native.observations({"node_uid": self.uid, "k3s_control_plane": binding})
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual(reading["observations"][0]["verdict"], "UNKNOWN")
+            self.assertEqual(reading["diagnostics"][0]["reason"], "CLUSTER_PIN_MISMATCH")
+
+    def test_etcd_evidence_keeps_voting_members_and_authentication_separate(self):
+        cluster = f"{99:016x}"
+        for count, surviving, timeout in [(1, 1, False), (2, 1, False), (3, 2, False), (3, 2, True)]:
+            endpoints = {f"{member:016x}": f"https://etcd-{member}.example.invalid:2379" for member in range(1, count + 1)}
+            binding = {"cluster_id": cluster, "ca": "ca", "cert": "cert", "key": "key", "voters": endpoints}
+            pins = {endpoint: int(member, 16) for member, endpoint in endpoints.items()}
+            has_quorum = surviving >= count // 2 + 1
+
+            def response(endpoint, context, path, body):
+                member = pins[endpoint]
+                if member > surviving:
+                    if timeout:
+                        raise TimeoutError()
+                    raise URLError(ConnectionRefusedError(native.errno.ECONNREFUSED, "fixture"))
+                header = {"cluster_id": "99", "member_id": str(member)}
+                if path == "/v3/maintenance/status":
+                    return {"header": header, "leader": "1" if has_quorum else "0"}
+                if path == "/v3/cluster/member/list":
+                    self.assertEqual(body, {"linearizable": False})
+                    return {"header": header, "members": [{"ID": str(i)} for i in range(1, count + 1)] +
+                            [{"ID": "11", "isLearner": True}]}
+                self.assertEqual(path, "/v3/kv/range")
+                self.assertTrue(body["count_only"])
+                self.assertFalse(body["serializable"])
+                return {"header": header}
+
+            with self.subTest(voters=count, timeout=timeout), patch.object(native, "read"), \
+                    patch.object(native.ssl, "create_default_context"), patch.object(native, "etcd_request", side_effect=response):
+                self.assertEqual([m["health"] for m in native.etcd_voters(binding)],
+                                 ["HEALTHY" if has_quorum else "UNHEALTHY"] * surviving +
+                                 ["UNKNOWN" if timeout else "UNHEALTHY"] * (count - surviving))
+
+    def test_control_plane_publication_requires_separate_opt_in(self):
+        endpoint = "https://panel.example.invalid"
+        observation = native.control_plane_receipt(str(uuid4()), self.now)
+        output = {"node_uid": self.uid, "observations": [observation]}
+        with patch.object(native, "read", return_value=b"fixture"), \
+                patch.object(native, "request_json", return_value={"ok": True, "node_uid": self.uid}) as request:
+            native.publish(output, endpoint, "unused", include_k3s=True)
+            request.assert_not_called()
+            native.publish(output, endpoint, "unused", include_control_plane=True)
+        request.assert_called_once_with(endpoint + "/v2/nodes/" + self.uid + "/observation", "fixture", observation)
 
     def test_compute_readiness_requires_pinned_cluster_node_and_fresh_lease(self):
         cluster, node = str(uuid4()), str(uuid4())

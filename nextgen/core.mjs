@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ENROLLMENT_TTL, MAX_INVITATIONS, MAX_NODES, UID, credentialGeneration,
   pruneExpiredEnrollments, revokeLegacyTickets, revokeNextgenInvitations, revokeReporting } from '../src/control-plane/enrollment.js';
-import { OBSERVATION_SOURCES, OBSERVATION_SCOPES } from '../src/control-plane/observations.js';
+import { CLUSTER_UID, OBSERVATION_SOURCES, OBSERVATION_SCOPES } from '../src/control-plane/observations.js';
 
 export { UID };
 const TOKEN = /^gf_hb_[A-Za-z0-9_-]{43}$/;
@@ -12,9 +12,12 @@ const CHANNEL = /^(?:canary|stable)$/;
 const PLATFORM = /^debian13-(?:amd64|arm64)$/;
 const VERSION = /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:~[a-z0-9.]{1,24})?(?:\+[a-z0-9.]{1,24})?$/;
 const K3S_VERSION = /^v1\.\d{1,3}\.\d{1,4}\+k3s\d{1,3}$/;
-const KUBE_UID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const DATASTORES = new Set([null, 'sqlite', 'embedded-etcd', 'external-etcd', 'postgresql', 'mysql', 'mariadb']);
+const MEMBER_ID = /^[a-f0-9]{16}$/;
+const MEMBER_HEALTH = new Set(['HEALTHY', 'UNHEALTHY', 'UNKNOWN']);
 const TEN_MINUTES = 600_000;
-const DIMENSIONS = [...new Set(Object.values(OBSERVATION_SOURCES).flat())];
+const SOURCES = { ...OBSERVATION_SOURCES, 'k3s-control-plane': ['cluster'] };
+const DIMENSIONS = [...new Set(Object.values(SOURCES).flat())];
 const VERDICTS = new Set(['READY', 'UNAVAILABLE', 'UNKNOWN']);
 const iso = (time) => new Date(time).toISOString();
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -81,6 +84,42 @@ function clusterEvidence(observations) {
   };
 }
 
+function controlPlaneEvidence(observations) {
+  const history = [...observations].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
+  const current = history.filter((item) => item.freshness === 'CURRENT');
+  const unknown = { state: history.length ? 'STALE' : 'UNKNOWN', cluster_uid: null, api: 'UNKNOWN',
+    datastore: null, voters: null, quorum: 'UNKNOWN', observed_at: history[0]?.observed_at ?? null,
+    api_observed_at: null, etcd_observed_at: null };
+  if (!current.length) return unknown;
+  const distinct = (items) => new Set(items.filter((item) => item !== null && item !== 'UNKNOWN'));
+  const clusters = distinct(current.map((item) => item.cluster_control_plane.cluster_uid));
+  const apis = distinct(current.map((item) => item.verdict));
+  const stores = distinct(current.map((item) => item.cluster_control_plane.datastore));
+  const voteEvidence = current.filter((item) => item.cluster_control_plane.etcd);
+  const samples = voteEvidence.map((item) => item.cluster_control_plane.etcd);
+  const memberships = distinct(samples.map((sample) => JSON.stringify(sample.map((member) => member.id).sort())));
+  const ids = samples[0]?.map((member) => member.id).sort() ?? [];
+  const statuses = new Map(ids.map((id) => [id, distinct(samples.map((sample) =>
+    sample.find((member) => member.id === id)?.health ?? null))]));
+  if ([clusters, apis, stores, memberships, ...statuses.values()].some((set) => set.size > 1)) {
+    return { ...unknown, state: 'CONFLICT' };
+  }
+  const required = Math.floor(ids.length / 2) + 1;
+  // Positive quorum must be observed in one sample. Never combine partial voter counts.
+  const majority = voteEvidence.find((item) =>
+    item.cluster_control_plane.etcd.filter((member) => member.health === 'HEALTHY').length >= required);
+  const complete = voteEvidence.find((item) => item.cluster_control_plane.etcd.every((member) => member.health !== 'UNKNOWN'));
+  const voteSample = majority ?? complete ?? voteEvidence[0];
+  return { state: (apis.size || stores.size || samples.length) ? 'CURRENT' : 'UNKNOWN',
+    cluster_uid: [...clusters][0], api: [...apis][0] ?? 'UNKNOWN',
+    datastore: [...stores][0] ?? null, voters: voteSample ? {
+      total: ids.length, quorum_required: required, members: voteSample.cluster_control_plane.etcd,
+    } : null, quorum: majority ? 'OBSERVED' : complete ? 'NOT_OBSERVED' : 'UNKNOWN',
+    observed_at: current[0].observed_at,
+    api_observed_at: current.find((item) => item.verdict !== 'UNKNOWN')?.observed_at ?? null,
+    etcd_observed_at: voteSample?.observed_at ?? null };
+}
+
 function catalogNode(node, now) {
   const extension = node.nextgen;
   const reporting = node.reporting;
@@ -103,6 +142,8 @@ function catalogNode(node, now) {
   const fresh = currentReport && now <= Date.parse(currentReport.received_at) + TEN_MINUTES;
   const sameArtifact = (left, right) => left && right && Object.keys(right).every((key) => left[key] === right[key]);
   const v1 = reporting?.last_report?.protocol === 'ghostfleet-heartbeat/v1' ? reporting.last_report : null;
+  const controlPlane = controlPlaneEvidence(health.cluster.observations);
+  if (controlPlane.state === 'CONFLICT') health.cluster.verdict = 'CONFLICT';
   return {
     node_uid: node.node_uid,
     label: node.label ?? node.node_id ?? node.node_uid,
@@ -119,6 +160,7 @@ function catalogNode(node, now) {
     },
     health,
     k3s: clusterEvidence(health.compute.observations),
+    k3s_control_plane: controlPlane,
   };
 }
 
@@ -212,16 +254,31 @@ function claim(state, body, now) {
 }
 
 function observe(node, body, now) {
-  shape(body, ['source', 'dimension', 'verdict', 'observed_at'], ['version', 'scope', 'k3s']);
-  requireThat(typeof body.source === 'string' && keyed(OBSERVATION_SOURCES, body.source)?.includes(body.dimension) &&
+  shape(body, ['source', 'dimension', 'verdict', 'observed_at'], ['version', 'scope', 'k3s', 'cluster_control_plane']);
+  requireThat(typeof body.source === 'string' && keyed(SOURCES, body.source)?.includes(body.dimension) &&
     VERDICTS.has(body.verdict) && (!Object.hasOwn(body, 'version') || matches(/^[a-zA-Z0-9._+~-]{1,60}$/, body.version)) &&
     (!Object.hasOwn(body, 'scope') || OBSERVATION_SCOPES.includes(body.scope)), 'INVALID_OBSERVATION');
   if (Object.hasOwn(body, 'k3s')) {
     shape(body.k3s, ['cluster_uid', 'role']);
     requireThat(body.source === 'kubernetes-api' && body.dimension === 'compute' &&
-      matches(K3S_VERSION, body.version) && matches(KUBE_UID, body.k3s.cluster_uid) &&
+      matches(K3S_VERSION, body.version) && matches(CLUSTER_UID, body.k3s.cluster_uid) &&
       [null, 'server', 'agent'].includes(body.k3s.role), 'INVALID_K3S_OBSERVATION');
   }
+  if (body.source === 'k3s-control-plane') {
+    const plane = body.cluster_control_plane;
+    shape(plane, ['cluster_uid', 'datastore', 'etcd']);
+    requireThat(matches(CLUSTER_UID, plane.cluster_uid) && DATASTORES.has(plane.datastore), 'INVALID_CLUSTER_OBSERVATION');
+    if (plane.etcd !== null) {
+      requireThat(['embedded-etcd', 'external-etcd'].includes(plane.datastore) &&
+        Array.isArray(plane.etcd) && plane.etcd.length > 0 && plane.etcd.length <= 9, 'INVALID_ETCD_OBSERVATION');
+      for (const member of plane.etcd) {
+        shape(member, ['id', 'health']);
+        requireThat(matches(MEMBER_ID, member.id) && !/^0+$/.test(member.id) &&
+          MEMBER_HEALTH.has(member.health), 'INVALID_ETCD_OBSERVATION');
+      }
+      requireThat(new Set(plane.etcd.map((member) => member.id)).size === plane.etcd.length, 'INVALID_ETCD_OBSERVATION');
+    }
+  } else requireThat(!Object.hasOwn(body, 'cluster_control_plane'), 'INVALID_CLUSTER_OBSERVATION');
   const time = typeof body.observed_at === 'string' ? Date.parse(body.observed_at) : NaN;
   requireThat(Number.isFinite(time) && iso(time) === body.observed_at && time <= now &&
     time >= now - TEN_MINUTES, 'OBSERVATION_OUTSIDE_WINDOW');

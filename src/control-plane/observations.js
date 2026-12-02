@@ -6,8 +6,11 @@ export const OBSERVATION_SOURCES = {
   'ssh-probe': ['management', 'origin', 'rescue'],
   'kubernetes-api': ['compute'],
 };
+const clusterStream = 'k3s-control-plane/cluster';
+export const CLUSTER_UID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const streams = new Set(Object.entries(OBSERVATION_SOURCES).flatMap(([source, dimensions]) =>
   dimensions.map((dimension) => `${source}/${dimension}`)));
+streams.add(clusterStream);
 export const OBSERVATION_SCOPES = ['primary', 'secondary'];
 const grantBinding = /^GHOSTFLEET_OBSERVER_GRANTS(?:_(?:0[1-9]|[12]\d|3[0-2]))?$/;
 
@@ -25,7 +28,8 @@ export function parseObserverGrants(env) {
   const digests = new Set();
   const slots = new Set();
   for (const grant of grants) {
-    if (!grant || typeof grant !== 'object' || Object.keys(grant).length !== 4 ||
+    if (!grant || typeof grant !== 'object' ||
+      Object.keys(grant).some((key) => !['token_sha256', 'node_uid', 'scope', 'streams', 'cluster_uid'].includes(key)) ||
       !Object.hasOwn(grant, 'token_sha256') || !Object.hasOwn(grant, 'node_uid') ||
       !Object.hasOwn(grant, 'scope') || !Object.hasOwn(grant, 'streams') ||
       typeof grant.token_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(grant.token_sha256) ||
@@ -33,6 +37,9 @@ export function parseObserverGrants(env) {
       !OBSERVATION_SCOPES.includes(grant.scope) ||
       !Array.isArray(grant.streams) || !grant.streams.length || grant.streams.length > streams.size ||
       digests.has(grant.token_sha256)) return null;
+    if (grant.streams.includes(clusterStream) ?
+      typeof grant.cluster_uid !== 'string' || !CLUSTER_UID.test(grant.cluster_uid) :
+      Object.hasOwn(grant, 'cluster_uid')) return null;
 
     digests.add(grant.token_sha256);
     for (const stream of grant.streams) {

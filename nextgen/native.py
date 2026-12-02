@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Read provider facts and prepare a separately authorized native K3s Agent."""
 import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import errno
 import hashlib
 import ipaddress
 import json
@@ -9,12 +12,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.error import URLError
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 UID = re.compile(r"node-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
 UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
@@ -23,6 +28,9 @@ HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,253}")
 LOGIN = re.compile(r"[a-z_][a-z0-9_-]{0,30}")
 K3S_VERSION = re.compile(r"v1\.\d{1,3}\.\d{1,4}\+k3s\d{1,3}")
 K3S_SERVER_LABELS = tuple("node-role.kubernetes.io/" + role for role in ("control-plane", "master", "etcd"))
+ETCD_ID = re.compile(r"(?!0{16})[0-9a-f]{16}")
+ETCD_STORES = ("embedded-etcd", "external-etcd")
+DATASTORES = (None, "sqlite", *ETCD_STORES, "postgresql", "mysql", "mariadb")
 VERSION = re.compile(r"[a-zA-Z0-9._+~-]{1,60}")
 SHA = re.compile(r"[a-f0-9]{64}")
 SSH_KEY = re.compile(r"(?:ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]{40,400}={0,2}")
@@ -234,8 +242,121 @@ def kubernetes(binding, now):
     return value
 
 
+def control_plane_receipt(cluster_uid, now, api="UNKNOWN", datastore=None, etcd=None):
+    value = receipt("k3s-control-plane", "cluster", api, now)
+    value["cluster_control_plane"] = {"cluster_uid": cluster_uid, "datastore": datastore, "etcd": etcd}
+    return value
+
+
+def kube_api_health(binding):
+    read(binding["kubeconfig"], secret=True)
+    args = kube(["--kubeconfig", binding["kubeconfig"], "--context", binding["context"], "--request-timeout=4s"])
+    config = command([*args, "config", "view", "--minify", "-o", "json"], timeout=6)
+    require(config.returncode == 0, "KUBE_CONFIG_UNAVAILABLE")
+    clusters = json.loads(config.stdout)["clusters"]
+    require(len(clusters) == 1 and not clusters[0]["cluster"].get("insecure-skip-tls-verify") and
+            urlsplit(clusters[0]["cluster"]["server"]).scheme == "https", "KUBE_TLS_REQUIRED")
+    namespace = command([*args, "get", "namespace", "kube-system", "-o", "json"], timeout=6)
+    if namespace.returncode:
+        return "UNKNOWN"
+    require(json.loads(namespace.stdout)["metadata"]["uid"] == binding["cluster_uid"], "CLUSTER_PIN_MISMATCH")
+    readiness = command([*args, "get", "--raw=/readyz"], timeout=6)
+    if readiness.returncode == 0 and readiness.stdout.strip() == b"ok":
+        return "READY"
+    if re.match(rb"Error from server \((InternalError|ServiceUnavailable)\):", readiness.stderr):
+        return "UNAVAILABLE"
+    return "UNKNOWN"
+
+
+def etcd_numeric_id(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) is not None
+            and 0 <= int(value) < 2**64, "INVALID_ETCD_RESPONSE")
+    return f"{int(value):016x}"
+
+
+def etcd_request(endpoint, context, path, body):
+    request = Request(endpoint + path, data=json.dumps(body).encode(),
+                      headers={"Content-Type": "application/json"})
+    with build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context)).open(request, timeout=3) as response:
+        data = response.read(65537)
+        require(len(data) <= 65536, "ETCD_RESPONSE_TOO_LARGE")
+        return json.loads(data)
+
+
+def etcd_voters(binding):
+    shape(binding, ("cluster_id", "ca", "cert", "key", "voters"))
+    pins = binding["voters"]
+    require(match(ETCD_ID, binding["cluster_id"]) and isinstance(pins, dict) and 1 <= len(pins) <= 9 and
+            all(match(ETCD_ID, member) and isinstance(endpoint, str) for member, endpoint in pins.items()),
+            "INVALID_ETCD_BINDING")
+    endpoints = [urlsplit(endpoint) for endpoint in pins.values()]
+    require(len(set(pins.values())) == len(pins) and all(
+        url.scheme == "https" and url.hostname and not url.username and not url.password and
+        not (url.path or url.query or url.fragment) and url.port is not None and url.geturl() == endpoint
+        for url, endpoint in zip(endpoints, pins.values())),
+        "ETCD_TLS_REQUIRED")
+    read(binding["key"], secret=True)
+    context = ssl.create_default_context(cafile=binding["ca"])
+    context.load_cert_chain(binding["cert"], binding["key"])
+
+    def header(response, member):
+        value = response["header"]
+        require(etcd_numeric_id(value["cluster_id"]) == binding["cluster_id"] and
+                etcd_numeric_id(value["member_id"]) == member, "ETCD_IDENTITY_MISMATCH")
+
+    def probe(member, endpoint):
+        try:
+            status = etcd_request(endpoint, context, "/v3/maintenance/status", {})
+        except URLError as error:
+            refused = isinstance(error.reason, OSError) and error.reason.errno == errno.ECONNREFUSED
+            return False, "UNHEALTHY" if refused else "UNKNOWN"
+        except OSError:
+            return False, "UNKNOWN"
+        header(status, member)
+        try:
+            membership = etcd_request(endpoint, context, "/v3/cluster/member/list", {"linearizable": False})
+        except OSError:
+            return False, "UNKNOWN"
+        header(membership, member)
+        voters = {etcd_numeric_id(item["ID"]) for item in membership["members"] if not item.get("isLearner", False)}
+        require(voters == pins.keys(), "ETCD_MEMBERSHIP_MISMATCH")
+        leader = etcd_numeric_id(status.get("leader", "0"))
+        if leader == "0" * 16 or status.get("errors"):
+            return True, "UNHEALTHY"
+        require(leader in voters, "ETCD_LEADER_MISMATCH")
+        try:
+            # Count only a reserved exact key. A linearizable read returns no object values.
+            probe_key = base64.b64encode(b"/ghostfleet/quorum-probe").decode("ascii")
+            checked = etcd_request(endpoint, context, "/v3/kv/range",
+                                   {"key": probe_key, "count_only": True, "serializable": False})
+        except OSError:
+            return True, "UNKNOWN"
+        header(checked, member)
+        return True, "HEALTHY"
+
+    with ThreadPoolExecutor(max_workers=len(pins)) as pool:
+        results = list(pool.map(lambda pair: probe(*pair), sorted(pins.items())))
+    if not any(verified for verified, _ in results):
+        return None
+    return [{"id": member, "health": result[1]} for member, result in zip(sorted(pins), results)]
+
+
+def kubernetes_control_plane(binding, now):
+    shape(binding, ("kubeconfig", "context", "cluster_uid", "datastore"), ("etcd",))
+    require(match(UUID, binding["cluster_uid"]) and match(IDENTIFIER, binding["context"]) and
+            binding["datastore"] in DATASTORES and
+            ("etcd" not in binding or binding["datastore"] in ETCD_STORES), "INVALID_CLUSTER_BINDING")
+    sampled_at = sampled(now)
+    try:
+        api = kube_api_health(binding)
+    except subprocess.TimeoutExpired:
+        api = "UNKNOWN"
+    etcd = etcd_voters(binding["etcd"]) if "etcd" in binding else None
+    return control_plane_receipt(binding["cluster_uid"], sampled_at, api, binding["datastore"], etcd)
+
+
 def observations(profile):
-    shape(profile, ("node_uid",), ("tailscale", "cloudflare", "ssh", "kubernetes", "scope"))
+    shape(profile, ("node_uid",), ("tailscale", "cloudflare", "ssh", "kubernetes", "k3s_control_plane", "scope"))
     require(match(UID, profile["node_uid"]), "INVALID_FLEET_UID")
     scope = profile.get("scope", "primary")
     require(scope in ("primary", "secondary"), "INVALID_OBSERVATION_SCOPE")
@@ -243,7 +364,8 @@ def observations(profile):
     result, notices = [], []
     for source, collector, dimension in (
             ("tailscale", tailscale, "network"), ("cloudflare", cloudflare, "edge"),
-            ("ssh", ssh, "management"), ("kubernetes", kubernetes, "compute")):
+            ("ssh", ssh, "management"), ("kubernetes", kubernetes, "compute"),
+            ("k3s_control_plane", kubernetes_control_plane, "cluster")):
         if source not in profile:
             continue
         if source == "ssh":
@@ -263,9 +385,14 @@ def observations(profile):
                     subprocess.TimeoutExpired) as error:
                 now = clock()
                 trusted_source = {"tailscale": "tailscale-api", "cloudflare": "cloudflare-api",
-                                  "ssh": "ssh-probe", "kubernetes": "kubernetes-api"}[source]
+                                  "ssh": "ssh-probe", "kubernetes": "kubernetes-api",
+                                  "k3s_control_plane": "k3s-control-plane"}[source]
                 dimension = binding["dimension"] if source == "ssh" else dimension
-                result.append(receipt(trusted_source, dimension, "UNKNOWN", now))
+                if source == "k3s_control_plane":
+                    require(isinstance(binding, dict) and match(UUID, binding.get("cluster_uid")), "INVALID_CLUSTER_BINDING")
+                    result.append(control_plane_receipt(binding["cluster_uid"], now))
+                else:
+                    result.append(receipt(trusted_source, dimension, "UNKNOWN", now))
                 notices.append({"source": trusted_source, "dimension": dimension,
                                 "reason": str(error) if isinstance(error, NativeError) else (
                                     "SSH_TIMEOUT" if source == "ssh" and isinstance(error, subprocess.TimeoutExpired)
@@ -441,12 +568,14 @@ def apply_agent(profile, approval, artifact, token_file):
     return "PREPARED"
 
 
-def publish(value, endpoint, credential, *, include_k3s=False):
+def publish(value, endpoint, credential, *, include_k3s=False, include_control_plane=False):
     url = urlsplit(endpoint)
     require(url.scheme == "https" and url.hostname and endpoint == url.scheme + "://" + url.netloc and
             not url.username and not url.password, "INVALID_PANEL_ORIGIN")
     token = read(credential, secret=True, limit=4096).decode().strip()
     for observation in value["observations"]:
+        if observation["source"] == "k3s-control-plane" and not include_control_plane:
+            continue
         body = observation.copy()
         if not include_k3s:
             body.pop("k3s", None)
@@ -464,6 +593,8 @@ def main():
     observe.add_argument("--credential-file", type=Path)
     observe.add_argument("--include-k3s-evidence", action="store_true",
                          help="publish K3s details to a compatible v2 Worker")
+    observe.add_argument("--include-k3s-control-plane", action="store_true",
+                         help="publish K3s control-plane evidence to a compatible v2 Worker")
     for action in ("plan-agent", "apply-agent"):
         agent = commands.add_parser(action)
         agent.add_argument("profile", type=Path)
@@ -481,7 +612,8 @@ def main():
                 output = observations(profile)
                 require(bool(args.panel_origin) == bool(args.credential_file), "MISSING_OBSERVER_CONFIGURATION")
                 if args.panel_origin:
-                    publish(output, args.panel_origin, args.credential_file, include_k3s=args.include_k3s_evidence)
+                    publish(output, args.panel_origin, args.credential_file, include_k3s=args.include_k3s_evidence,
+                            include_control_plane=args.include_k3s_control_plane)
             elif args.action == "plan-agent":
                 output = agent_plan(profile, discover())
             else:
