@@ -5,11 +5,12 @@ let accessToken = '';
 let savedInvitation = null;
 const descriptions = {
   network: 'Tailscale 网络', edge: 'Cloudflare 边缘', origin: '源站 SSH', management: '管理 SSH',
-  rescue: '独立救援 SSH', compute: 'K3s 计算',
+  rescue: '独立救援 SSH', compute: 'K3s 计算', cluster: 'K3s 控制面 API',
   CURRENT: '当前', READY: '就绪', UNAVAILABLE: '不可用', UNKNOWN: '未知', STALE: '已过期',
   REGISTERED: '已注册', PENDING: '待注册', REVOKED: '已撤销', CONFLICT: '冲突',
   DIFFERENT_FROM_TARGET: '与目标不同', RUNTIME_UNVERIFIED: '运行版本待核',
   server: 'Server', agent: 'Agent',
+  OBSERVED: '已观测到', NOT_OBSERVED: '未观测到', HEALTHY: '健康', UNHEALTHY: '不可用',
 };
 
 function status(message, failed = false) {
@@ -68,6 +69,24 @@ function nodeCard(node) {
       .filter(Boolean).join(' · '));
     return [descriptions[dimension], [value, ...sources].join(' / ')];
   })));
+  const plane = node.k3s_control_plane;
+  if (plane?.observed_at) {
+    const voters = plane.voters;
+    const needsVotes = plane.datastore === 'embedded-etcd' || plane.datastore === 'external-etcd';
+    details.append(properties([
+      ['控制面证据', descriptions[plane.state]],
+      ['控制面集群 UID', plane.cluster_uid],
+      ['API 就绪状态', descriptions[plane.api]],
+      ['数据存储（实例配置）', plane.datastore],
+      ['etcd 投票成员 / 仲裁所需', voters ? voters.total + ' / ' + voters.quorum_required :
+        plane.datastore && !needsVotes ? '不适用' : null],
+      ['etcd 仲裁', plane.datastore && !needsVotes ? '不适用' : descriptions[plane.quorum]],
+      ...(voters?.members ?? []).map((member) => ['etcd ' + member.id, descriptions[member.health]]),
+      ...(!plane.api_observed_at && !plane.etcd_observed_at ? [['控制面采样时间', plane.observed_at]] : []),
+      ...(plane.api_observed_at ? [['API 采样时间', plane.api_observed_at]] : []),
+      ...(plane.etcd_observed_at ? [['etcd 采样时间', plane.etcd_observed_at]] : []),
+    ]));
+  }
   if (versions.received_at) details.append(tag('p', '节点自报 · ' + versions.received_at, 'meta'));
   if (k3s?.observed_at) details.append(tag('p', 'K3s 观测 · ' + k3s.observed_at, 'meta'));
   card.append(details);

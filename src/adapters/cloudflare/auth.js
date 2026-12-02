@@ -60,7 +60,8 @@ export function checkObservationGrant(grant, uid, body) {
   const { source, dimension } = body ?? {};
   const scope = body && Object.hasOwn(body, 'scope') ? body.scope : 'primary';
   if (uid !== grant.node_uid || scope !== grant.scope || typeof source !== 'string' || typeof dimension !== 'string' ||
-    !grant.streams.includes(`${source}/${dimension}`)) {
+    !grant.streams.includes(`${source}/${dimension}`) ||
+    (source === 'k3s-control-plane' && (!grant.cluster_uid || body?.cluster_control_plane?.cluster_uid !== grant.cluster_uid))) {
     return denied('OBSERVATION_SCOPE_DENIED', 403);
   }
   return null;

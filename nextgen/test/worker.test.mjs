@@ -75,8 +75,10 @@ test('Workerd preserves preexisting storage, v1 credentials and new v2 enrollmen
     const oldHeartbeat = '/v1/nodes/' + uid + '/heartbeat';
     assert.equal((await call(runtime, node, oldHeartbeat, heartbeat, legacyToken)).status, 200);
     await runtime.dispose();
+    const cluster_uid = randomUUID();
     runtime = await start('nextgen/worker.mjs', persistence,
-      [{ ...grant(observer, uid, 'primary'), streams: ['ssh-probe/management', 'kubernetes-api/compute'] },
+      [{ ...grant(observer, uid, 'primary'), cluster_uid,
+        streams: ['ssh-probe/management', 'kubernetes-api/compute', 'k3s-control-plane/cluster'] },
         grant(secondary, uid, 'secondary')]);
 
     const list = () => call(runtime, panel, '/v2/nodes', undefined, reader);
@@ -93,6 +95,17 @@ test('Workerd preserves preexisting storage, v1 credentials and new v2 enrollmen
       state: 'CURRENT', cluster_uid: compute.k3s.cluster_uid, role: 'server',
       version: compute.version, health: 'READY', observed_at: compute.observed_at,
     });
+    const plane = { source: 'k3s-control-plane', dimension: 'cluster', verdict: 'READY',
+      cluster_control_plane: { cluster_uid, datastore: 'sqlite', etcd: null }, observed_at: new Date().toISOString() };
+    assert.equal((await call(runtime, panel, observationEndpoint, { ...plane,
+      cluster_control_plane: { ...plane.cluster_control_plane, cluster_uid: randomUUID() } }, observer)).status, 403);
+    assert.equal((await call(runtime, panel, observationEndpoint, { ...plane, scope: 'secondary' }, secondary)).status, 403);
+    assert.equal((await call(runtime, panel, observationEndpoint, plane, observer)).status, 200);
+    const savedPlane = (await list()).body.nodes[0].k3s_control_plane;
+    assert.equal(savedPlane.cluster_uid, cluster_uid);
+    assert.equal(savedPlane.api, 'READY');
+    assert.equal(savedPlane.datastore, 'sqlite');
+    assert.equal(savedPlane.observed_at, plane.observed_at);
     assert.equal((await call(runtime, node, oldHeartbeat, heartbeat, legacyToken)).status, 200);
     assert.equal((await call(runtime, node, '/v2/nodes', undefined, operator)).status, 404);
     assert.equal((await call(runtime, panel, '/v2/invitations', { node_uid: uid, profile }, reader)).status, 403);

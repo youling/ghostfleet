@@ -113,6 +113,18 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 
 发布扩展字段时，在兼容 Worker 就绪后为现有 `native.py observe` 加上 `--include-k3s-evidence`。平时使用旧格式发布可维持上一版 Worker 的 compute 观测。回退到上一版 Worker 前先移除此参数。
 
+### 核对 K3s 控制面与 etcd 仲裁
+
+在既有 observer grant 中加入 `k3s-control-plane/cluster`，同时明确设置 `cluster_uid` 为获准的 `kube-system` UID。该凭据继续受节点 UID 和 `primary` / `secondary` 范围约束。新证据沿原观察接口提交，从 `GET /v2/nodes` 的 `k3s_control_plane` 读取。Node Ready 和 API `/readyz` 分别采样。校验 kubeconfig TLS 以及 namespace UID 后才采信该 API 端点的就绪响应。端点不可验证时 API 显示未知。
+
+在实例私有观察 profile 顶层添加 `k3s_control_plane`，其中 `kubeconfig`、`context` 和 `cluster_uid` 与获准的 API 端点对应。`datastore` 是实例 owner 核准的配置依据，接受 `null`、`sqlite`、`embedded-etcd`、`external-etcd`、`postgresql`、`mysql` 或 `mariadb`。单 Server 使用 SQLite 时只显示 API 和配置类型。
+
+需要 etcd 证据时，配置可选的 `etcd`，包含 16 位小写十六进制的 `cluster_id`，本地 mTLS 文件 `ca`、`cert`、`key`，以及 `voters` 对象。成员 ID 同样为 16 位小写十六进制，值为各投票成员独立的 HTTPS 客户端端点，端口必须明确。只使用实例 owner 提供的最小只读接入。采集器读端点状态、成员名册，以及对保留键的线性一致 count-only 查询；回执没有端点、凭据或对象值。实际投票成员必须与完整 pin 一致，learner 不计票。
+
+同一新鲜样本内有过半投票成员通过读核验才显示 `OBSERVED`。所有成员结果明确且不足过半时显示 `NOT_OBSERVED`，仅代表该次观测未见仲裁。超时、缺失、冲突或超过十分钟的证据无法独立证明仲裁。主观察端失联后可使用同一集群另一个授权范围的新鲜证据。采样时间随结果返回，实例仍负责真实故障切换验收。
+
+启用时先部署兼容 Worker，再配置新 grant 并打开 `--include-k3s-control-plane`。回退前关闭该参数，并将 observer grants 恢复为上一版能识别的格式，去掉新增证据流及其 `cluster_uid` 字段。同时回退采集器时移除顶层 `k3s_control_plane` 配置。原节点证据继续沿旧格式发布。
+
 ## 迁移、回退与发行次序
 
 - **部署前**，原 owner 读回现役 Worker/DO class、binding、对象名、部署版本、策略版本与实际客户端。准备一致快照和旧版本可恢复工件，snapshots 包含持久身份材料并由实例保管。不同 Worker script/service namespace 对同名 DO 会产生不同对象，不可直接照搬隔离配置部署。
@@ -126,5 +138,7 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 The Console and `GET /v2/nodes` use the existing node UID to display observed K3s cluster UID, role, kubelet version, node readiness and observation time. The native collector checks TLS, the `kube-system` UID, the Node UID, the Ready condition and the Node's Lease. K3s control-plane, master or etcd labels indicate Server. Other roles remain unknown in the native collector. The instance may publish independently verified Agent evidence through a scoped compute observer. The API validates the observer's node, scope and stream grants. The instance owns verification of observations from external collectors.
 
 The latest observation replaces earlier evidence from the same scope. Previous record formats remain readable. K3s evidence expires after ten minutes. A cluster UID conflict makes readiness and role attribution unknown. A version conflict can coexist with a consistent Ready observation. Rolling Server upgrades also require control-plane membership and quorum checks. Add `--include-k3s-evidence` to `native.py observe` after the compatible Worker is ready. Remove the option before rolling the Worker back.
+
+Control-plane evidence uses `k3s-control-plane/cluster` with an explicit `cluster_uid` on the observer grant. Read the API readiness, owner-configured datastore, optional etcd voters and sample time as `k3s_control_plane` in the existing catalog. Configure the private `k3s_control_plane` profile with `kubeconfig`, `context`, `cluster_uid` and `datastore`. For embedded or external etcd, optional `etcd` holds the pinned etcd cluster ID, local mTLS files and the complete map of voter IDs to HTTPS client endpoints. Use a least-privilege read path supplied by the instance. The projection requires a majority of independently checked voters within one fresh sample, excludes learners and keeps node readiness separate. Conflicting, incomplete or expired evidence can leave quorum unknown. A surviving authorized observer can replace expired primary evidence. Configure the grant and switch on `--include-k3s-control-plane` only after the compatible Worker is live. Before restoring the earlier Worker, turn off this flag and restore grants in its prior format. Remove the profile extension if reverting the collector as well.
 
 Build the APT candidate from an explicitly approved clean commit. Verify independent build digests and sign through the separate instance release environment. Verify the unique signed expiry before promotion. On Debian 13 amd64 with native systemd, verify the approved bootstrap digest before extraction, and provision the root-owned `0600` profile and approved keyring through the instance trust path. Use the same `install.py plan|apply|status|repair` entry point shown above. Set `enrollment.mode` to `adopt` and reference `legacy_config` to preserve an existing UID and reporting credential. Repeated apply preserves a healthy installation and refreshes only files it owns. The APT updater stays responsible for periodic reporter updates. Keep native SSH recovery and the previous control plane available throughout validation. Optional K3s uses approved Agent provisioning or observes an external server or agent. Tailscale, Cloudflare and external K3s stay under their current owners. The release owner can forward-roll to known-good content at a higher signed version.

@@ -21,6 +21,48 @@ function legacy(state, path, body, now = base) {
   return dispatch({ method: 'POST', path, body, access: 'operator' }, state, now);
 }
 
+test('Control-plane quorum uses complete fresh samples and keeps API readiness independent', () => {
+  const uid = 'node-' + randomUUID();
+  const cluster_uid = randomUUID();
+  const makeState = () => ({ nodes: { [uid]: { node_uid: uid } } });
+  const members = (...health) => health.map((state, index) => ({
+    id: String(index + 1).padStart(16, '0'), health: state,
+  }));
+  const submit = (state, datastore, etcd, verdict, scope = 'primary', time = base) =>
+    apply(state, 'observe', { uid, role: 'observer', body: {
+      source: 'k3s-control-plane', dimension: 'cluster', verdict, scope, observed_at: new Date(time).toISOString(),
+      cluster_control_plane: { cluster_uid, datastore, etcd },
+    } }, time);
+  const plane = (state, time = base) =>
+    apply(state, 'list', { role: 'read_only' }, time).body.nodes[0].k3s_control_plane;
+  for (const [datastore, etcd, api, quorum, required] of [
+    ['sqlite', null, 'READY', 'UNKNOWN', undefined],
+    ['embedded-etcd', members('HEALTHY'), 'READY', 'OBSERVED', 1],
+    ['embedded-etcd', members('UNHEALTHY', 'UNHEALTHY'), 'UNAVAILABLE', 'NOT_OBSERVED', 2],
+    ['embedded-etcd', members('HEALTHY', 'HEALTHY', 'UNHEALTHY'), 'READY', 'OBSERVED', 2],
+    ['embedded-etcd', members('HEALTHY', 'UNKNOWN'), 'UNKNOWN', 'UNKNOWN', 2],
+  ]) {
+    const state = makeState();
+    assert.equal(submit(state, datastore, etcd, api).status, 200);
+    assert.equal(plane(state).api, api);
+    assert.equal(plane(state).datastore, datastore);
+    assert.equal(plane(state).quorum, quorum);
+    assert.equal(plane(state).voters?.quorum_required, required);
+    assert.equal(plane(state, base + 600_001).state, 'STALE');
+    assert.equal(plane(state, base + 600_001).quorum, 'UNKNOWN');
+  }
+  const state = makeState();
+  assert.equal(submit(state, 'embedded-etcd', members('HEALTHY', 'UNKNOWN', 'UNKNOWN'), 'READY').status, 200);
+  assert.equal(submit(state, 'embedded-etcd', members('UNKNOWN', 'HEALTHY', 'UNKNOWN'), 'READY', 'secondary').status, 200);
+  assert.equal(plane(state).quorum, 'UNKNOWN');
+  assert.equal(submit(state, 'embedded-etcd', members('UNHEALTHY', 'HEALTHY', 'HEALTHY'), 'READY', 'secondary', base + 1).status, 200);
+  assert.equal(plane(state, base + 1).state, 'CONFLICT');
+  assert.equal(plane(state, base + 1).quorum, 'UNKNOWN');
+  assert.equal(plane(state, base + 600_001).quorum, 'OBSERVED');
+  assert.equal(submit(state, null, null, 'UNKNOWN', 'primary', base + 600_001).status, 200);
+  assert.equal(plane(state, base + 600_001).etcd_observed_at, new Date(base + 1).toISOString());
+});
+
 test('K3s projection preserves unknown roles and flags conflicting or expired evidence', () => {
   const uid = 'node-' + randomUUID();
   const state = { nodes: { [uid]: { node_uid: uid } } };
