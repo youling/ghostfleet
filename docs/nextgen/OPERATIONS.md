@@ -103,6 +103,14 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 
 报告撤销立即阻断旧报告凭据。主机失陷处置由可信实例同时撤销网络/SSH/集群能力及已签发的权限，保留独立救援。面板 Ready、软件版本和 K3s Ready 均作为证据输入。
 
+### Tailscale 寻址与 SSH 验证
+
+Fleet 继续用稳定的 `node_uid` 标识节点。对 `transport: tailscale` 的原生 SSH 观察配置，`host` 必须是已核实的完整 MagicDNS 名。为该观察项增加私有 `tailscale` 对象，填入从受信 Tailscale 状态核定的稳定 `node_id`（`Peer.ID`），再选择 `tag` 或 `user_id`。`tag` 对应已获准的设备角色；`user_id` 是未打标签设备的已核实 Tailscale 用户 ID，使用十进制字符串。实例继续用 Tailscale grants 表达访问权限。
+
+采集器先核实名、稳定设备 ID 和角色，再解析完整域名。每个解析结果都必须独占归属该设备；本次连接使用通过核验的临时地址，并由 OpenSSH 校验既有主机密钥。地址或网卡变化可重新解析，同名、旧地址复用、身份冲突或角色变化导致本次拒绝。手工 SSH 的独立恢复通道另行验收。其他受保护服务仍校验自身绑定的应用证书等服务身份。
+
+升级前把旧的数值地址或未绑定 Tailscale 身份的观察配置换成同一获准设备的新格式。这些旧观察配置会返回诊断和未知，不会发布可达结论。直接 SSH 和 Cloudflare 观察配置继续沿用各自的验证方式。
+
 同 UID 轮换凭据时，保持相同审批配置下的独立观测，旧报告器版本留作历史线索。配置摘要变化会清除之前的独立观测；再绑定通过真实 Provider/SSH 探测完成。Observer 可按 `primary`/`secondary` 两个有界来源分别提交同一维度，保留两份同时有效的相反结论。
 
 ### 查看 K3s 的观测证据
@@ -122,6 +130,8 @@ sudo /usr/bin/python3 -I /root/ghostfleet-bootstrap/install.py repair /root/ghos
 - **发行准备边界**。源码/合成和隔离主机可复跑后交原 owner 与独立验证者。生产发布、现场 A09/Access、TS/CF live、独立真实消费者、证书撤销/多 Server quorum、arm64 实机和 canary 晋升分别取证。
 
 ## English operations
+
+For native SSH observations using `transport: tailscale`, set `host` to the verified full MagicDNS name. Add the private `tailscale` binding with the stable device `node_id` from `Peer.ID` and either its authorized `tag` or an untagged peer's `user_id` as a decimal string. Fleet identity stays on `node_uid`; the tailnet owner defines grants. DNS results must belong exclusively to that peer in the current local Tailscale view. An address is selected only for the connection attempt and OpenSSH still enforces its host key. Convert old Tailscale observation profiles before upgrading the observer. Other protected services retain their own certificate or identity checks.
 
 The Console and `GET /v2/nodes` use the existing node UID to display observed K3s cluster UID, role, kubelet version, node readiness and observation time. The native collector checks TLS, the `kube-system` UID, the Node UID, the Ready condition and the Node's Lease. K3s control-plane, master or etcd labels indicate Server. Other roles remain unknown in the native collector. The instance may publish independently verified Agent evidence through a scoped compute observer. The API validates the observer's node, scope and stream grants. The instance owns verification of observations from external collectors.
 

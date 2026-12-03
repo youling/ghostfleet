@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -20,6 +21,10 @@ UID = re.compile(r"node-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[
 UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,253}")
+DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+MAGIC_DNS = re.compile(rf"{DNS_LABEL}\.{DNS_LABEL}\.ts\.net")
+TAILSCALE_TAG = re.compile(r"tag:[a-zA-Z][a-zA-Z0-9-]{0,62}")
+TAILSCALE_USER = re.compile(r"[1-9][0-9]{0,19}")
 LOGIN = re.compile(r"[a-z_][a-z0-9_-]{0,30}")
 K3S_VERSION = re.compile(r"v1\.\d{1,3}\.\d{1,4}\+k3s\d{1,3}")
 K3S_SERVER_LABELS = tuple("node-role.kubernetes.io/" + role for role in ("control-plane", "master", "etcd"))
@@ -143,13 +148,65 @@ def cloudflare(binding, now):
     return receipt("cloudflare-api", "edge", verdict, now)
 
 
+def tailscale_ssh_address(host, port, binding):
+    shape(binding, ("node_id",), ("tag", "user_id"))
+    name = host.removesuffix(".").lower()
+    require(match(MAGIC_DNS, name) and match(IDENTIFIER, binding["node_id"]) and
+            (("tag" in binding) != ("user_id" in binding)), "INVALID_TAILSCALE_SSH_BINDING")
+    expected_tag = binding.get("tag")
+    expected_user = binding.get("user_id")
+    require(match(TAILSCALE_TAG, expected_tag) or match(TAILSCALE_USER, expected_user), "INVALID_TAILSCALE_ROLE")
+    executable = shutil.which("tailscale", path=PATH)
+    require(executable, "TAILSCALE_UNAVAILABLE")
+    result = command([executable, "status", "--json"], timeout=5)
+    require(result.returncode == 0 and len(result.stdout) <= 1024 * 1024, "TAILSCALE_STATUS_UNAVAILABLE")
+    status = json.loads(result.stdout)
+    require(status.get("BackendState") == "Running" and isinstance(status.get("Peer"), dict),
+            "TAILSCALE_STATUS_UNAVAILABLE")
+    peers = list(status["Peer"].values())
+    candidates = [peer for peer in peers if isinstance(peer.get("DNSName"), str) and
+                  peer["DNSName"].removesuffix(".").lower() == name]
+    require(len(candidates) == 1, "TAILSCALE_NAME_UNVERIFIED")
+    (target,) = candidates
+    require(target.get("ID") == binding["node_id"] and target.get("InNetworkMap") is True and
+            sum(peer.get("ID") == binding["node_id"] for peer in peers) == 1, "TAILSCALE_IDENTITY_MISMATCH")
+    tags = target.get("Tags")
+    if tags is None:
+        tags = []
+    require(isinstance(tags, list) and (expected_tag in tags if expected_tag else
+            not tags and type(target.get("UserID")) is int and str(target["UserID"]) == expected_user),
+            "TAILSCALE_ROLE_MISMATCH")
+
+    def addresses(peer):
+        values = peer.get("TailscaleIPs")
+        if values is None:
+            return set()
+        require(isinstance(values, list), "INVALID_TAILSCALE_PEER_ADDRESSES")
+        return {ipaddress.ip_address(address) for address in values}
+
+    try:
+        resolved = list(dict.fromkeys(ipaddress.ip_address(item[4][0]) for item in
+                                     socket.getaddrinfo(name + ".", port, type=socket.SOCK_STREAM)))
+    except socket.gaierror:
+        raise NativeError("TAILSCALE_NAME_UNRESOLVED") from None
+    owned = addresses(target)
+    conflicting = set().union(*(addresses(peer) for peer in [status["Self"], *peers] if peer is not target))
+    require(resolved and all(address in owned and address not in conflicting for address in resolved),
+            "TAILSCALE_DNS_IDENTITY_MISMATCH")
+    return str(resolved[0])
+
+
 def ssh(binding, now, *, diagnostics=None):
-    shape(binding, ("host", "port", "login", "host_key", "identity_file", "transport", "dimension"))
+    shape(binding, ("host", "port", "login", "host_key", "identity_file", "transport", "dimension"), ("tailscale",))
     host, port, login = binding["host"], binding["port"], binding["login"]
     require(match(HOST, host) and type(port) is int and 1 <= port <= 65535 and match(LOGIN, login) and
             match(SSH_KEY, binding["host_key"]) and binding["transport"] in ("direct", "tailscale", "cloudflare") and
             binding["dimension"] in ("management", "origin", "rescue"), "INVALID_SSH_BINDING")
     require(binding["transport"] == "direct" or binding["dimension"] != "rescue", "RESCUE_MUST_BE_INDEPENDENT")
+    require(("tailscale" in binding) == (binding["transport"] == "tailscale"), "TAILSCALE_SSH_BINDING_REQUIRED")
+    # Pin the DNS answer for this attempt. OpenSSH independently authenticates the host key.
+    if binding["transport"] == "tailscale":
+        host = tailscale_ssh_address(host, port, binding["tailscale"])
     read(binding["identity_file"], secret=True, limit=65536)
     command_path = shutil.which("ssh", path=PATH)
     require(command_path, "OPENSSH_UNAVAILABLE")

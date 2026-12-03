@@ -167,7 +167,7 @@ Tailscale 只负责网络连通，OpenSSH 仍然负责 OS 登录身份和权限�
 - TP 当前 CLI 身份读回为 `tag:fleet-ssh-target`，但其逻辑角色是 Controller；不能把它纳入 managed destination 集合。
 - WCX/SYJ 是 tagged VPS；JG 当前为 user-bound。四台身份类型并不一致，不能假设所有 Managed Node 都有同一 tag。
 - Tailscale tag 是非用户设备身份，会替代 user-based authentication；官方建议仅用于非人类设备。TP 当前已是 tagged machine identity，且本轮 DCR 只读执行上下文使用 Fleet control service account；其逻辑角色是 Controller，因此从标签语义看，`tag:fleet-controller` 是比 `tag:fleet-ssh-target` 更合适的候选，target tag 应只标识 Managed Nodes。若 TP 同时承担人类交互设备身份，Owner 需先评估 tag 替代 user identity 的影响。任何 tag 迁移仍需单独授权，本轮未执行。
-- 在不改变设备身份的前提下，可优先用 tailnet policy 的 `hosts` 别名或精确 Tailscale IP 作为 grants 的 source/destination selector，例如为 TP、JG、WCX、SYJ 分别定义稳定别名。该选择器只表达现有设备的精确网络身份，不创建 GhostFleet 控制面；IP/设备重注册变化时必须同步维护。最终选择必须先对照 Owner 当前 tailnet policy 原件。
+- grants 使用实例 owner 已核定的 Tailscale 设备角色或用户身份。GhostFleet 固定设备身份与角色，连接时优先使用已核实的完整 MagicDNS 名，地址只用于当次连接。网络准入和 SSH 主机密钥仍须分别验收。 [原生观察配置](nextgen/OPERATIONS.md#tailscale-寻址与-ssh-验证)
 
 ### Controller 的出站 SSH 凭据 / Controller outbound SSH credentials
 
@@ -462,7 +462,7 @@ This governs **new connections initiated by a node**. Return traffic for a TCP c
 - TP currently reads back as `tag:fleet-ssh-target`, but its logical role is Controller; it must not be included in the managed-destination set.
 - WCX/SYJ are tagged VPS nodes; JG is currently user-bound. The four devices do not share one identity type, so do not assume every Managed Node has the same tag.
 - A Tailscale tag is a non-user device identity and replaces user-based authentication. Tailscale recommends tags for non-human devices. TP is already a tagged machine identity, and this round's read-only DCR execution context uses a Fleet control service account. Given its Controller role, `tag:fleet-controller` is semantically better aligned than `tag:fleet-ssh-target`; the target tag should identify Managed Nodes only. If TP also serves as a human-interactive device identity, the Owner must first review the effect of replacing user identity with a tag. Any tag migration still requires separate authorization and was not performed in this round.
-- Without changing device identity, prefer `hosts` aliases or exact Tailscale IPs as grants source/destination selectors, defining a stable alias for TP, JG, WCX and SYJ. These selectors express exact existing network identities; they do not create a GhostFleet control plane. Keep them synchronized if a device is re-enrolled or its IP changes. Make the final choice only after reading the Owner's actual tailnet policy.
+- Use owner-approved device roles or user identities in grants. Bind the provider device identity and role, then locate it by its verified full MagicDNS name. Resolve addresses per connection and verify the SSH host key independently. [Native observer configuration](nextgen/OPERATIONS.md#tailscale-寻址与-ssh-验证)
 
 ### Controller outbound SSH credentials
 
