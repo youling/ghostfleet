@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import socket
 import tempfile
 import subprocess
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlunsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,6 +22,7 @@ class NativeTest(unittest.TestCase):
         self.uid = "node-" + str(uuid4())
         self.now = datetime.now(timezone.utc)
         self.server = {"node_uid": self.uid, "server": "https://cluster.example.invalid:6443",
+                       "server_transport": "external",
                        "node_name": "fixture", "version": "v1.35.10+k3s1",
                        "ca_sha256": "a" * 64, "sha256": "b" * 64}
 
@@ -35,6 +38,107 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(native.agent_plan(self.server, current)["outcome"], "OWNERSHIP_REVIEW")
         with self.assertRaises(native.NativeError):
             native.agent_plan({**self.server, "server": "http://cluster.example.invalid"}, current)
+
+    def test_fresh_agent_defaults_to_bound_magicdns_and_keeps_it_in_native_config(self):
+        current = {role: {"unit": "not-found", "activity": "inactive"} for role in ("k3s", "k3s-agent")}
+        legacy = {key: value for key, value in self.server.items() if key != "server_transport"}
+        with self.assertRaisesRegex(native.NativeError, "K3S_TAILSCALE_BINDING_REQUIRED"):
+            native.agent_plan(legacy, current)
+        with patch.object(native, "existing_k3s_paths", return_value=[]):
+            self.assertEqual(native.agent_plan(legacy, current, prepared=True), native.preparation_plan(legacy))
+        name = ".".join(("server", "fixture", "ts", "net"))
+        binding = {"node_id": "fixture-server", "tag": "tag:fixture-server"}
+        server = urlunsplit(("https", f"{name}:6443", "", "", ""))
+        profile = {**legacy, "server": server, "server_tailscale": binding}
+        with patch.object(native, "existing_k3s_paths", return_value=[]), \
+                patch.object(native, "tailscale_peer_address", return_value="100.64.0.4") as peer:
+            self.assertEqual(native.agent_plan(profile, current), native.preparation_plan(profile))
+            peer.assert_called_once_with(name, 6443, binding, "INVALID_K3S_TAILSCALE_BINDING")
+            self.assertEqual(native.agent_config(profile)["server"], profile["server"])
+            peer.side_effect = native.NativeError("TAILSCALE_IDENTITY_MISMATCH")
+            with self.assertRaisesRegex(native.NativeError, "TAILSCALE_IDENTITY_MISMATCH"):
+                native.agent_plan(profile, current, prepared=True)
+        with self.assertRaisesRegex(native.NativeError, "K3S_TAILSCALE_BINDING_REQUIRED"):
+            native.agent_plan({**profile, "node_ip": "100.64.0.9"}, current)
+
+    def test_tailscale_ssh_tracks_address_changes_and_still_requires_native_host_pin(self):
+        name = ".".join(("machine", "fixture", "ts", "net"))
+        binding = {"host": name, "port": 22, "login": "fixture", "host_key": "ssh-ed25519 " + "a" * 64,
+                   "identity_file": "unused", "transport": "tailscale", "dimension": "management",
+                   "tailscale": {"node_id": "fixture-device", "tag": "tag:fixture-role"}}
+        for address, host_key_accepted in [("100.64.0.4", True), ("100.64.0.9", True), ("100.64.0.9", False)]:
+            device = {"DNSName": name + ".", "ID": "fixture-device", "InNetworkMap": True,
+                      "Tags": ["tag:fixture-role"], "TailscaleIPs": [address]}
+            status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.0.1"]}, "Peer": {"fixture": device}}
+            def execute(args, **kwargs):
+                if args[0] == "/bin/tailscale":
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(status).encode())
+                self.assertEqual(args[-2:], [address, "/usr/bin/true"])
+                self.assertIn("StrictHostKeyChecking=yes", args)
+                known = next(arg.split("=", 1)[1] for arg in args if arg.startswith("UserKnownHostsFile="))
+                self.assertEqual(Path(known).read_text(), address + " " + binding["host_key"] + "\n")
+                return SimpleNamespace(returncode=0 if host_key_accepted else 255,
+                                       stderr=b"Host key verification failed.")
+            answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 22))]
+            with self.subTest(address=address, host_key_accepted=host_key_accepted), patch.object(native, "read"), \
+                    patch.object(native.shutil, "which", side_effect=lambda program, **_: "/bin/" + program), \
+                    patch.object(native, "command", side_effect=execute), \
+                    patch.object(native.socket, "getaddrinfo", return_value=answer) as resolve:
+                diagnostics = []
+                result = native.ssh(binding, self.now, diagnostics=diagnostics)
+                resolve.assert_called_once_with(name + ".", 22, type=socket.SOCK_STREAM)
+                self.assertEqual(result["verdict"], "READY" if host_key_accepted else "UNAVAILABLE")
+                if not host_key_accepted:
+                    self.assertEqual(diagnostics[0]["reason"], "SSH_HOST_KEY_REJECTED")
+
+    def test_tailscale_ssh_drops_mismatches_before_connecting(self):
+        name = ".".join(("machine", "fixture", "ts", "net"))
+        other_name = ".".join(("other", "fixture", "ts", "net"))
+        before, after = "100.64.0.4", "100.64.0.9"
+        expected = {"DNSName": name + ".", "ID": "expected-id", "InNetworkMap": True,
+                    "Tags": ["tag:fixture-role"], "TailscaleIPs": [after]}
+        other = {"DNSName": other_name + ".", "ID": "other-id", "InNetworkMap": True,
+                 "Tags": ["tag:fixture-role"], "TailscaleIPs": [before]}
+        binding = {"host": name, "port": 22, "login": "fixture", "host_key": "ssh-ed25519 " + "a" * 64,
+                   "identity_file": "unused", "transport": "tailscale", "dimension": "management",
+                   "tailscale": {"node_id": "expected-id", "tag": "tag:fixture-role"}}
+        for peers, answer, error in [
+            ({"expected": expected, "other": other}, before, "TAILSCALE_DNS_IDENTITY_MISMATCH"),
+            ({"other": {**other, "DNSName": name}}, before, "TAILSCALE_IDENTITY_MISMATCH"),
+            ({"expected": expected, "other": {**other, "DNSName": name}}, after, "TAILSCALE_NAME_UNVERIFIED"),
+            ({"expected": expected, "other": {**other, "TailscaleIPs": [after]}}, after, "TAILSCALE_DNS_IDENTITY_MISMATCH"),
+            ({"expected": {**expected, "Tags": ["tag:other-role"]}}, after, "TAILSCALE_ROLE_MISMATCH"),
+        ]:
+            status = {"BackendState": "Running", "Self": {"TailscaleIPs": []}, "Peer": peers}
+            with self.subTest(error=error), patch.object(native.shutil, "which", return_value="/bin/tailscale"), \
+                    patch.object(native, "command", return_value=SimpleNamespace(returncode=0,
+                                 stdout=json.dumps(status).encode())) as command, \
+                    patch.object(native.socket, "getaddrinfo", return_value=[(socket.AF_INET, 1, 6, "", (answer, 22))]), \
+                    self.assertRaisesRegex(native.NativeError, error):
+                try:
+                    native.ssh(binding, self.now)
+                finally:
+                    command.assert_called_once_with(["/bin/tailscale", "status", "--json"], timeout=5)
+        with patch.object(native, "command") as command, self.assertRaisesRegex(native.NativeError, "INVALID_TAILSCALE_SSH_BINDING"):
+            native.ssh({**binding, "host": before}, self.now)
+        command.assert_not_called()
+
+    def test_tailscale_ssh_accepts_the_bound_user_only_for_user_bound_peers(self):
+        name = ".".join(("machine", "fixture", "ts", "net"))
+        addr = "100.64.0.4"
+        device = {"DNSName": name, "ID": "expected-id", "UserID": 42, "InNetworkMap": True,
+                  "TailscaleIPs": [addr]}
+        status = {"BackendState": "Running", "Self": {"TailscaleIPs": []}, "Peer": {"fixture": device}}
+        binding = {"node_id": "expected-id", "user_id": "42"}
+        def local_status(*args, **kwargs):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(status).encode())
+        with patch.object(native.shutil, "which", return_value="/bin/tailscale"), \
+                patch.object(native, "command", side_effect=local_status), \
+                patch.object(native.socket, "getaddrinfo", return_value=[(socket.AF_INET, 1, 6, "", (addr, 22))]):
+            self.assertEqual(native.tailscale_ssh_address(name, 22, binding), addr)
+            device["Tags"] = ["tag:fixture-role"]
+            with self.assertRaisesRegex(native.NativeError, "TAILSCALE_ROLE_MISMATCH"):
+                native.tailscale_ssh_address(name, 22, binding)
 
     def test_provider_reports_preserve_bound_identity_and_distinct_dimensions(self):
         inputs = {"node_uid": self.uid, "tailscale": {"device_id": "fixture", "credential_file": "unused"},

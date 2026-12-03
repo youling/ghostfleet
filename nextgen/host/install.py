@@ -227,10 +227,11 @@ def inspect(value, local):
     approved = None
     if k3s['role'] == 'agent' and k3s.get('mode') in ('prepare', 'start'):
         approved = node.read_json(update.trusted_file(local_path(k3s['profile'])), private=True)
-        native.validate_agent_profile(approved)
+        attachment_exists = exists(native.AGENT_HOME)
+        native.validate_agent_profile(approved, prepared=attachment_exists)
         require(approved['node_uid'] == entry['node_uid'] and
                 native.preparation_plan(approved)['plan_sha256'] == k3s['approve_plan'], 'K3S_PLAN_CHANGED')
-        if exists(native.AGENT_HOME):
+        if attachment_exists:
             require(native.trusted_attachment(approved) is not None, 'EXISTING_ATTACHMENT_CONFLICT')
             prepared = True
             token = local_path(k3s['token_file'])
@@ -240,6 +241,8 @@ def inspect(value, local):
                 require(native.read(native.AGENT_HOME / 'token', secret=True, limit=1024) == supplied.encode(),
                         'EXISTING_ATTACHMENT_CONFLICT')
         else:
+            require(native.agent_plan(approved, native.discover()) == native.preparation_plan(approved),
+                    'K3S_PLAN_CHANGED')
             artifact = update.trusted_file(local_path(k3s['artifact']))
             token = update.trusted_file(local_path(k3s['token_file']))
             require(checksum(native.read(artifact, limit=128 * 1024 * 1024)) == approved['sha256'],
@@ -303,7 +306,8 @@ def unit_view(states):
 def enable_owned(unit, agent):
     if unit == native.AGENT_UNIT and service_state(unit).get('ActiveState') != 'active':
         # Another owner may have provisioned K3s after this Agent was prepared.
-        require(native.agent_plan(agent, native.discover()) == native.preparation_plan(agent),
+        require(native.trusted_attachment(agent) is not None and
+                native.agent_plan(agent, native.discover(), prepared=True) == native.preparation_plan(agent),
                 'K3S_START_OWNERSHIP_REVIEW')
     update.command(['systemctl', 'enable', '--now', unit], error='SYSTEMD_ENABLE_FAILED:' + unit)
 
