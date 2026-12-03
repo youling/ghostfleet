@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlunsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,6 +22,7 @@ class NativeTest(unittest.TestCase):
         self.uid = "node-" + str(uuid4())
         self.now = datetime.now(timezone.utc)
         self.server = {"node_uid": self.uid, "server": "https://cluster.example.invalid:6443",
+                       "server_transport": "external",
                        "node_name": "fixture", "version": "v1.35.10+k3s1",
                        "ca_sha256": "a" * 64, "sha256": "b" * 64}
 
@@ -36,6 +38,28 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(native.agent_plan(self.server, current)["outcome"], "OWNERSHIP_REVIEW")
         with self.assertRaises(native.NativeError):
             native.agent_plan({**self.server, "server": "http://cluster.example.invalid"}, current)
+
+    def test_fresh_agent_defaults_to_bound_magicdns_and_keeps_it_in_native_config(self):
+        current = {role: {"unit": "not-found", "activity": "inactive"} for role in ("k3s", "k3s-agent")}
+        legacy = {key: value for key, value in self.server.items() if key != "server_transport"}
+        with self.assertRaisesRegex(native.NativeError, "K3S_TAILSCALE_BINDING_REQUIRED"):
+            native.agent_plan(legacy, current)
+        with patch.object(native, "existing_k3s_paths", return_value=[]):
+            self.assertEqual(native.agent_plan(legacy, current, prepared=True), native.preparation_plan(legacy))
+        name = ".".join(("server", "fixture", "ts", "net"))
+        binding = {"node_id": "fixture-server", "tag": "tag:fixture-server"}
+        server = urlunsplit(("https", f"{name}:6443", "", "", ""))
+        profile = {**legacy, "server": server, "server_tailscale": binding}
+        with patch.object(native, "existing_k3s_paths", return_value=[]), \
+                patch.object(native, "tailscale_peer_address", return_value="100.64.0.4") as peer:
+            self.assertEqual(native.agent_plan(profile, current), native.preparation_plan(profile))
+            peer.assert_called_once_with(name, 6443, binding, "INVALID_K3S_TAILSCALE_BINDING")
+            self.assertEqual(native.agent_config(profile)["server"], profile["server"])
+            peer.side_effect = native.NativeError("TAILSCALE_IDENTITY_MISMATCH")
+            with self.assertRaisesRegex(native.NativeError, "TAILSCALE_IDENTITY_MISMATCH"):
+                native.agent_plan(profile, current, prepared=True)
+        with self.assertRaisesRegex(native.NativeError, "K3S_TAILSCALE_BINDING_REQUIRED"):
+            native.agent_plan({**profile, "node_ip": "100.64.0.9"}, current)
 
     def test_tailscale_ssh_tracks_address_changes_and_still_requires_native_host_pin(self):
         name = ".".join(("machine", "fixture", "ts", "net"))

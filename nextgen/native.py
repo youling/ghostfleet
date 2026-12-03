@@ -149,10 +149,14 @@ def cloudflare(binding, now):
 
 
 def tailscale_ssh_address(host, port, binding):
+    return tailscale_peer_address(host, port, binding, "INVALID_TAILSCALE_SSH_BINDING")
+
+
+def tailscale_peer_address(host, port, binding, invalid_binding):
     shape(binding, ("node_id",), ("tag", "user_id"))
     name = host.removesuffix(".").lower()
     require(match(MAGIC_DNS, name) and match(IDENTIFIER, binding["node_id"]) and
-            (("tag" in binding) != ("user_id" in binding)), "INVALID_TAILSCALE_SSH_BINDING")
+            (("tag" in binding) != ("user_id" in binding)), invalid_binding)
     expected_tag = binding.get("tag")
     expected_user = binding.get("user_id")
     require(match(TAILSCALE_TAG, expected_tag) or match(TAILSCALE_USER, expected_user), "INVALID_TAILSCALE_ROLE")
@@ -413,28 +417,43 @@ def discover():
     return components
 
 
-def validate_agent_profile(profile):
-    shape(profile, ("node_uid", "server", "ca_sha256", "version", "sha256", "node_name"), ("node_ip", "flannel_iface"))
+def validate_agent_profile(profile, *, prepared=False):
+    shape(profile, ("node_uid", "server", "ca_sha256", "version", "sha256", "node_name"),
+          ("node_ip", "flannel_iface", "server_transport", "server_tailscale"))
     server = urlsplit(profile["server"])
     require(match(UID, profile["node_uid"]) and match(K3S_VERSION, profile["version"]) and
             match(SHA, profile["sha256"]) and match(SHA, profile["ca_sha256"]) and
             match(HOST, profile["node_name"]) and server.scheme == "https" and server.hostname and
             not (server.username or server.password or server.path or server.query or server.fragment),
             "INVALID_AGENT_PROFILE")
+    require(server.port is None or 1 <= server.port <= 65535, "INVALID_AGENT_PROFILE")
+    # Only an exact previously prepared marker can use the legacy interpretation.
+    default = "external" if prepared and "server_tailscale" not in profile else "tailscale"
+    transport = profile.get("server_transport", default)
+    require(transport in ("tailscale", "external"), "INVALID_K3S_SERVER_TRANSPORT")
+    if transport == "tailscale":
+        require(match(MAGIC_DNS, server.hostname) and "server_tailscale" in profile and "node_ip" not in profile,
+                "K3S_TAILSCALE_BINDING_REQUIRED")
+    else:
+        require("server_tailscale" not in profile, "INVALID_K3S_SERVER_TRANSPORT")
     if "node_ip" in profile:
         ipaddress.ip_address(profile["node_ip"])
     require("flannel_iface" not in profile or match(re.compile(r"[a-zA-Z0-9_.-]{1,15}"), profile["flannel_iface"]),
             "INVALID_FLANNEL_INTERFACE")
 
 
-def agent_plan(profile, current):
-    validate_agent_profile(profile)
+def agent_plan(profile, current, *, prepared=False):
+    validate_agent_profile(profile, prepared=prepared)
     if any(current[unit]["unit"] != "not-found" or current[unit]["activity"] != "inactive" or
            current[unit].get("binary_found", False) for unit in ("k3s", "k3s-agent")) or (
             current.get("k3s-ownership", {}).get("state", "clear") != "clear") or (
             current.get(AGENT_UNIT, {}).get("activity") == "active") or existing_k3s_paths():
         outcome = "OWNERSHIP_REVIEW"
     else:
+        if "server_tailscale" in profile:
+            server = urlsplit(profile["server"])
+            tailscale_peer_address(server.hostname, server.port or 443, profile["server_tailscale"],
+                                   "INVALID_K3S_TAILSCALE_BINDING")
         outcome = "PREPARE_DEDICATED_AGENT"
     payload = {"outcome": outcome, "profile": profile, "schema": "ghostfleet-k3s-plan/v1"}
     return {**payload, "plan_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()}
@@ -461,7 +480,8 @@ def agent_token(data, ca_sha256):
 
 def apply_agent(profile, approval, artifact, token_file):
     require(os.geteuid() == 0, "ROOT_REQUIRED")
-    validate_agent_profile(profile)
+    prepared = AGENT_HOME.exists() or AGENT_HOME.is_symlink()
+    validate_agent_profile(profile, prepared=prepared)
     plan = preparation_plan(profile)
     require(plan["plan_sha256"] == approval, "PLAN_CHANGED")
     token = agent_token(read(token_file, secret=True, limit=1024), profile["ca_sha256"])
@@ -469,7 +489,7 @@ def apply_agent(profile, approval, artifact, token_file):
     require(hashlib.sha256(data).hexdigest() == profile["sha256"], "K3S_ARTIFACT_MISMATCH")
     config = agent_config(profile)
     marker = json.dumps(plan, sort_keys=True).encode()
-    if AGENT_HOME.exists() or AGENT_HOME.is_symlink():
+    if prepared:
         # This is solely a receipt for the approved preparation already on disk.
         # K3s wrappers exec an extracted binary and rewrite argv; neither runtime
         # identity nor adoption is implied. This branch performs no node writes.

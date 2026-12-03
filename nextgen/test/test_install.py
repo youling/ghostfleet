@@ -85,6 +85,7 @@ class InstallPreflightTest(unittest.TestCase):
         with (patch.object(install, 'service_state', return_value={'ActiveState': 'inactive'}),
               patch.object(install.native, 'discover', return_value={'k3s-ownership': {'state': 'detected'}}),
               patch.object(install.native, 'agent_plan', return_value={'outcome': 'OWNERSHIP_REVIEW'}),
+              patch.object(install.native, 'trusted_attachment', return_value={'profile': 'fixture'}),
               patch.object(install.native, 'preparation_plan', return_value={'outcome': 'PREPARE_DEDICATED_AGENT'}),
               patch.object(install.update, 'command') as command):
             with self.assertRaisesRegex(install.update.UpdateError, 'K3S_START_OWNERSHIP_REVIEW'):
