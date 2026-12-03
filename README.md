@@ -1,6 +1,6 @@
 # GhostFleet
 
-**原生 SSH 远控，轻量纳管与节点状态。** Cloudflare Tunnel / Tailscale 把连接送到同一 OpenSSH；薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。
+**原生 SSH 远控，轻量纳管与节点状态。** 已入网设备优先通过核验过的完整 MagicDNS 名接入 OpenSSH，Cloudflare Tunnel 可作为独立授权的入口。薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。参见[默认身份与寻址](docs/REMOTE_ACCESS.md#默认身份与寻址)。
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TD
-  Client["获授权的 SSH 客户端"] --> Transport["Cloudflare / Tailscale 网络入口"]
+  Client["获授权的 SSH 客户端"] --> Transport["Tailscale 优先 / 独立 Cloudflare 入口"]
   Transport --> SSH["目标机原生 OpenSSH"]
   Browser["操作员浏览器"] --> Panel["Access 保护的面板入口"]
   Panel --> Worker["同一 Worker 与既有 DO"]
@@ -55,7 +55,7 @@ npm run test:live
 
 ## English
 
-**Native SSH transport, lightweight enrollment and presence.** Cloudflare Tunnel/Tailscale reach the same OpenSSH service. A thin panel registers nodes, issues reporting-only credentials and shows last-seen plus local service observations. Python standard-library oneshots run under systemd; diagnostics stay in journald. There is no resident command agent, execution API or job queue.
+**Native SSH transport, lightweight enrollment and presence.** Tailnet nodes prefer verified full MagicDNS names for OpenSSH. Cloudflare Tunnel can provide an independently authorized route. A thin panel registers nodes, issues reporting-only credentials and shows last-seen plus local service observations. Python standard-library oneshots run under systemd and diagnostics stay in journald. See [identity and addressing defaults](docs/REMOTE_ACCESS.md#identity-and-addressing-defaults).
 
 As checked on 2026-11-28, the latest candidate is Draft #143 at `4b2a039dc6bce169d8b00ecd34736017df1732db`, version `0.3.0~rc3`. It has bounded source/isolated acceptance, not a completed live release. [DELIVERY](docs/DELIVERY.md) links the exact operations guide, PR lineage and remaining owner-specific evidence. Main still contains the v1 implementation; the development commands above apply to that baseline. Follow the pinned candidate guide when building or testing RC3.
 

@@ -6,6 +6,14 @@
 
 对于公开 Cloudflare SSH 主机名的身份层配置、人工/Agent 双通道、Edge A08 独立验收及**禁止自动删除 Access 作为默认回滚**的规则，先读 [A03 设计与灰度合同](CLOUDFLARE_ACCESS_A03.md)。该文件目前是设计，不代表任何 Access 策略已部署。
 
+### 默认身份与寻址
+
+- Fleet 登记、纳管和跨 Agent 交接使用稳定的 `node_uid`。实例 owner 将它绑定到 Tailscale 登记的稳定设备 ID（`tailscale status --json` 的 `Peer.ID`）和批准的角色。长期受管机器优先采用专用设备 tag，由 Tailscale Grants 决定连通权限。
+- 已入网设备的自动化配置使用核验过的完整 MagicDNS 名。短名用于人工输入。仅在组件需要数值地址时，从当前 Tailscale 视图取值并核对地址属于已绑定设备。地址变化不要求重新登记，设备重新注册换了 ID 则须由 owner 核准新绑定。
+- 使用 [SSH 客户端样例](../config/ssh/ghostfleet.conf.example)。在 Linux 客户端将 [代理脚本](../scripts/tailscale-ssh.py) 安装到 `/usr/local/lib/ghostfleet/tailscale-ssh.py`，并由 owner 在 `/etc/ghostfleet/peers/node.json` 写入 `node_uid`、`node_id`、`host`（与 `HostName` 一致的完整 MagicDNS 名）、`port`（整数）和 `tag`。已获准的未打 tag 设备可改用十进制字符串 `user_id`。保护脚本、绑定和 SSH 配置的写权限。Windows 客户端将脚本及绑定放到受保护的本机路径，按本机 Python 入口调整 `ProxyCommand`。
+- `ssh node` 和 `ssh node-ts` 都先核验当前 Tailscale 设备身份、角色和 DNS 归属，再由原生 OpenSSH 验证预先登记的主机密钥。`ssh node-cf` 是单独授权、手动选择的救援入口。
+- K3s Agent 注册和运维 API 使用集群 owner 批准的完整 MagicDNS URL。Server 证书的 `tls-san` 包含使用中的完整名称，客户端继续验证该名称和集群 CA。需要设置数值 `node-ip` 的实例应在运行时核验 Tailscale 接口并取当前地址。集群身份、操作主体及 Kubernetes RBAC 由实例 owner 管理。
+
 ## 1. 安装系统原生服务
 
 在 Debian / OpenMediaVault 上安装：
@@ -167,7 +175,7 @@ Tailscale 只负责网络连通，OpenSSH 仍然负责 OS 登录身份和权限�
 - TP 当前 CLI 身份读回为 `tag:fleet-ssh-target`，但其逻辑角色是 Controller；不能把它纳入 managed destination 集合。
 - WCX/SYJ 是 tagged VPS；JG 当前为 user-bound。四台身份类型并不一致，不能假设所有 Managed Node 都有同一 tag。
 - Tailscale tag 是非用户设备身份，会替代 user-based authentication；官方建议仅用于非人类设备。TP 当前已是 tagged machine identity，且本轮 DCR 只读执行上下文使用 Fleet control service account；其逻辑角色是 Controller，因此从标签语义看，`tag:fleet-controller` 是比 `tag:fleet-ssh-target` 更合适的候选，target tag 应只标识 Managed Nodes。若 TP 同时承担人类交互设备身份，Owner 需先评估 tag 替代 user identity 的影响。任何 tag 迁移仍需单独授权，本轮未执行。
-- 在不改变设备身份的前提下，可优先用 tailnet policy 的 `hosts` 别名或精确 Tailscale IP 作为 grants 的 source/destination selector，例如为 TP、JG、WCX、SYJ 分别定义稳定别名。该选择器只表达现有设备的精确网络身份，不创建 GhostFleet 控制面；IP/设备重注册变化时必须同步维护。最终选择必须先对照 Owner 当前 tailnet policy 原件。
+- Grants 的 source/destination 选择器优先使用 owner 批准的设备角色 tag 或用户身份。应用仍要按稳定设备 ID 核对对端。先对照 owner 的现行 tailnet policy，再修改角色或权限。
 
 ### Controller 的出站 SSH 凭据 / Controller outbound SSH credentials
 
@@ -314,6 +322,14 @@ systemctl status ssh cloudflared-ssh tailscaled
 ## English
 
 This guide is a template. It does not deploy anything and contains no real hostnames, keys, tokens or account identifiers. Apply it only after the device owner authorizes the exact target and Cloudflare/Tailscale policy changes.
+
+### Identity and addressing defaults
+
+- Use the stable `node_uid` for fleet enrollment and agent handoffs. The instance owner binds it to the enrolled Tailscale device ID (`Peer.ID` in `tailscale status --json`) and an approved role. Prefer dedicated device tags for long-lived managed hosts. Use Tailscale Grants to control network admission.
+- Use the verified full MagicDNS name in automation for tailnet nodes. Reserve short names for interactive use. When a component needs a numeric address, derive it from current Tailscale state and check that it belongs to the bound device. An address change preserves the binding. Re-enrollment with a new device ID requires owner approval of the new binding.
+- Use the [SSH client example](../config/ssh/ghostfleet.conf.example). On Linux, install the [proxy script](../scripts/tailscale-ssh.py) at `/usr/local/lib/ghostfleet/tailscale-ssh.py`. The owner writes `/etc/ghostfleet/peers/node.json` with `node_uid`, `node_id`, `host` (the full MagicDNS name matching `HostName`), `port` (integer), and `tag`. For an approved untagged device, use a decimal `user_id` string in place of `tag`. Restrict write access to the script, binding and SSH configuration. On Windows, place the script and binding in protected local paths and adjust `ProxyCommand` to use the local Python launcher.
+- `ssh node` and `ssh node-ts` verify the current Tailscale device identity, role and DNS ownership before native OpenSSH verifies the independently enrolled host key. `ssh node-cf` is a separate, explicitly selected and authorized rescue route.
+- Use a cluster-owner-approved full MagicDNS URL for K3s Agent registration and the operations API. Include each in-use name in the Server certificate `tls-san` and verify the name and cluster CA on clients. If an instance needs a numeric `node-ip`, derive it from the verified Tailscale interface at runtime. The instance owner controls cluster identity, caller identity and Kubernetes RBAC.
 
 ## 1. Install the native services on the target
 
@@ -462,7 +478,7 @@ This governs **new connections initiated by a node**. Return traffic for a TCP c
 - TP currently reads back as `tag:fleet-ssh-target`, but its logical role is Controller; it must not be included in the managed-destination set.
 - WCX/SYJ are tagged VPS nodes; JG is currently user-bound. The four devices do not share one identity type, so do not assume every Managed Node has the same tag.
 - A Tailscale tag is a non-user device identity and replaces user-based authentication. Tailscale recommends tags for non-human devices. TP is already a tagged machine identity, and this round's read-only DCR execution context uses a Fleet control service account. Given its Controller role, `tag:fleet-controller` is semantically better aligned than `tag:fleet-ssh-target`; the target tag should identify Managed Nodes only. If TP also serves as a human-interactive device identity, the Owner must first review the effect of replacing user identity with a tag. Any tag migration still requires separate authorization and was not performed in this round.
-- Without changing device identity, prefer `hosts` aliases or exact Tailscale IPs as grants source/destination selectors, defining a stable alias for TP, JG, WCX and SYJ. These selectors express exact existing network identities; they do not create a GhostFleet control plane. Keep them synchronized if a device is re-enrolled or its IP changes. Make the final choice only after reading the Owner's actual tailnet policy.
+- Prefer owner-approved device-role tags or user identities in Grants source/destination selectors. Applications still verify the peer's stable device ID. Read the owner's current tailnet policy before changing roles or permissions.
 
 ### Controller outbound SSH credentials
 

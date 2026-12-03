@@ -42,6 +42,7 @@ jobs:
       - name: Validate SSH client aliases
         run: |
           ssh -G -F config/ssh/ghostfleet.conf.example node-cf >/dev/null
+          ssh -G -F config/ssh/ghostfleet.conf.example node | grep -Fx 'proxycommand python3 /usr/local/lib/ghostfleet/tailscale-ssh.py /etc/ghostfleet/peers/node.json %h %p'
           ssh -G -F config/ssh/ghostfleet.conf.example node-ts >/dev/null
       - name: Preserve root-scoped SSH regression matrix
         run: |

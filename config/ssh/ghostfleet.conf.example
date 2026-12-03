@@ -1,4 +1,5 @@
-# Replace both reserved hostnames and the local private-key path.
+# Use the verified full MagicDNS name for the default node alias.
+# Replace the reserved names, the local key path and the owner-controlled peer profile.
 # Enroll the host key out of band; use one unique HostKeyAlias per machine.
 # This machine shares "ghostfleet-node" across both routes; other machines need other aliases.
 
@@ -16,9 +17,10 @@ Host node-cf
     ConnectTimeout 15
     TCPKeepAlive yes
 
-Host node-ts
+Host node node-ts
     HostName node.tailnet-name.example.invalid
     User root
+    ProxyCommand python3 /usr/local/lib/ghostfleet/tailscale-ssh.py /etc/ghostfleet/peers/node.json %h %p
     IdentityFile ~/.ssh/ghostfleet_admin
     IdentitiesOnly yes
     ForwardAgent no
