@@ -12,8 +12,11 @@
 6. 普通仓库工作使用隔离分支和 PR，重要变更绑定 exact HEAD、确定性测试、公开边界检查和适用审查。不直接写 main，不把作者自检称为独立审查。
 7. 双语安装/运维文档、可恢复失败语义和实际行为测试随实现更新。测试结论不外推为生产部署；临时 user-unit 不冒充生产 root system-unit 验收。
 8. 不增加与当前可用目标无关的部署门禁、等待期、数据库或框架。只阻断真正受影响的操作，其他合法工作继续。
+9. 所有架构师、工头和 Agent 默认按稳定 `node_uid` 识别设备。Tailscale 准入使用已批准的设备身份和角色。已入网节点的 SSH、K3s 与运维配置优先用核验过的完整 MagicDNS 名，短名留给人工输入，数值地址按需从当前 Tailscale 状态取得。继续校验 SSH 主机密钥及服务证书。身份、角色或地址归属冲突时停止该连接。独立救援入口由原授权方管理。见[默认身份与寻址](docs/REMOTE_ACCESS.md#默认身份与寻址)。
 
 ## English
+
+Architects, foremen and agents identify devices by stable `node_uid`. Use the approved Tailscale device identity and role for admission. For tailnet nodes, use verified full MagicDNS names by default in SSH, K3s and other operations configuration. Reserve short names for interactive use and derive numeric addresses from current Tailscale state when needed. Keep SSH host keys and service certificates pinned or independently verified. Stop the affected connection on conflicting identity, role or address ownership. The original authority manages any independent rescue route. See [identity and addressing defaults](docs/REMOTE_ACCESS.md#identity-and-addressing-defaults).
 
 Read current ai-use first. GhostFleet combines native SSH transport with thin enrollment and node observations. ADR004 describes main's v1 baseline; #11 owns the 0.3.0 installer/update and optional compute contract. Follow DELIVERY for the exact candidate. Source, isolated evidence and live rollout remain separate. Reuse native components and the existing Console/node_uid/DO identity. Reporting is not SSH authority, ACTIVE lifecycle or inbound connectivity proof.
 
