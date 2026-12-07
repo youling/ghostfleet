@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	device "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
+	resources "k8s.io/kubelet/pkg/apis/podresources/v1"
 )
 
 func TestCapacityRequiresFullPeakForEachSlot(t *testing.T) {
@@ -46,8 +48,38 @@ func allocate(s *slots, id string) error {
 	return err
 }
 
+type fakePodResources struct {
+	resources.PodResourcesListerClient
+	pods []*resources.PodResources
+	err  error
+}
+
+func (p *fakePodResources) List(context.Context, *resources.ListPodResourcesRequest, ...grpc.CallOption) (*resources.ListPodResourcesResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return &resources.ListPodResourcesResponse{PodResources: p.pods}, nil
+}
+
+func runnerPod(name, id string) *resources.PodResources {
+	container := &resources.ContainerResources{Name: runnerContainer}
+	if id != "" {
+		container.Devices = []*resources.ContainerDevices{{ResourceName: resourceName, DeviceIds: []string{id}}}
+	}
+	return &resources.PodResources{Name: name, Namespace: runnerNamespace, Containers: []*resources.ContainerResources{container}}
+}
+
+func observePods(t *testing.T, s *slots) {
+	t.Helper()
+	view, err := s.readPodSlots(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.observe(view)
+}
+
 func TestGrowthNeedsFreshSamplesAndLossClosesAdmission(t *testing.T) {
-	s := slots{budget: nodeBudget{maxSlots: 3}}
+	s := slots{budget: nodeBudget{maxSlots: 3}, pods: &fakePodResources{pods: []*resources.PodResources{runnerPod("runner-starting", "")}}}
 	s.update(2, time.Now())
 	s.update(3, time.Now())
 	if status.Code(allocate(&s, "2")) != codes.ResourceExhausted {
@@ -64,8 +96,9 @@ func TestGrowthNeedsFreshSamplesAndLossClosesAdmission(t *testing.T) {
 }
 
 func TestLateAllocationCannotExceedReducedCapacity(t *testing.T) {
-	s := slots{budget: nodeBudget{maxSlots: 3}, available: 3, sampledAt: time.Now()}
-	s.observe(slotBit("2"), 0)
+	pods := &fakePodResources{pods: []*resources.PodResources{runnerPod("runner-active", "2"), runnerPod("runner-starting", "")}}
+	s := slots{budget: nodeBudget{maxSlots: 3}, available: 3, sampledAt: time.Now(), pods: pods}
+	observePods(t, &s)
 	s.update(1, time.Now())
 	if s.healthy() != slotBit("2") {
 		t.Fatal("healthy slot must reflect the actual occupied ID")
@@ -81,7 +114,8 @@ func TestLateAllocationCannotExceedReducedCapacity(t *testing.T) {
 }
 
 func TestPendingGrantsConsumeCapacityUntilKubeletReconciles(t *testing.T) {
-	s := slots{budget: nodeBudget{maxSlots: 3}, available: 1, sampledAt: time.Now()}
+	pods := &fakePodResources{pods: []*resources.PodResources{runnerPod("runner-first", "")}}
+	s := slots{budget: nodeBudget{maxSlots: 3}, available: 1, sampledAt: time.Now(), pods: pods}
 	var group sync.WaitGroup
 	accepted := make(chan string, 3)
 	for i := 1; i <= 3; i++ {
@@ -99,23 +133,56 @@ func TestPendingGrantsConsumeCapacityUntilKubeletReconciles(t *testing.T) {
 		t.Fatalf("accepted %d grants for one slot", len(accepted))
 	}
 	id := <-accepted
-	s.observe(0, 0)
-	if status.Code(allocate(&s, id)) != codes.ResourceExhausted {
-		t.Fatal("an empty snapshot must not clear an unacknowledged grant")
-	}
 	if _, err := s.PreStartContainer(context.Background(), &device.PreStartContainerRequest{DevicesIds: []string{id}}); err != nil {
 		t.Fatal(err)
 	}
-	s.observe(0, 0)
-	if status.Code(allocate(&s, id)) != codes.ResourceExhausted {
-		t.Fatal("a snapshot from before PreStart must preserve the grant")
-	}
-	s.observe(0, slotBit(id))
+	pods.pods = []*resources.PodResources{runnerPod("runner-second", "")}
 	if err := allocate(&s, id); err != nil {
 		t.Fatalf("a finished pod that ran between snapshots must release its slot: %v", err)
 	}
-	s.observe(slotBit(id), 0)
-	if s.reserved != 0 || s.observed != slotBit(id) {
+	pods.pods = []*resources.PodResources{runnerPod("runner-second", id)}
+	observePods(t, &s)
+	if len(s.pending) != 0 || s.observed != slotBit(id) {
 		t.Fatal("kubelet confirmation must replace the pending grant without double-charging")
+	}
+}
+
+func TestCanceledGrantIsReclaimedWithoutExpiringAStartingRunner(t *testing.T) {
+	pods := &fakePodResources{pods: []*resources.PodResources{runnerPod("runner-booting", "")}}
+	s := slots{budget: nodeBudget{maxSlots: 2}, available: 1, sampledAt: time.Now(), pods: pods}
+	if err := allocate(&s, "1"); err != nil {
+		t.Fatal(err)
+	}
+	pods.pods = append(pods.pods, runnerPod("runner-later", ""))
+	for range 30 {
+		observePods(t, &s)
+	}
+	if status.Code(allocate(&s, "1")) != codes.ResourceExhausted {
+		t.Fatal("a Runner still starting must retain its slot without a visible device binding")
+	}
+
+	pods.pods = []*resources.PodResources{runnerPod("runner-later", "")}
+	if err := allocate(&s, "1"); err != nil {
+		t.Fatalf("canceled Runner must release its slot even with another pending Pod: %v", err)
+	}
+	pods.pods = nil
+	observePods(t, &s)
+	if s.held() != 0 {
+		t.Fatal("a healthy empty snapshot must clear the canceled Runner reservation")
+	}
+}
+
+func TestUnavailablePodResourcesCannotClearAGrant(t *testing.T) {
+	pods := &fakePodResources{pods: []*resources.PodResources{runnerPod("runner-starting", "")}}
+	s := slots{budget: nodeBudget{maxSlots: 2}, available: 2, sampledAt: time.Now(), pods: pods}
+	if err := allocate(&s, "1"); err != nil {
+		t.Fatal(err)
+	}
+	pods.err = status.Error(codes.Unavailable, "pod resources unavailable")
+	if status.Code(allocate(&s, "2")) != codes.Unavailable {
+		t.Fatal("an unavailable resource view must reject new allocation")
+	}
+	if s.held() != slotBit("1") {
+		t.Fatal("a failed read must preserve the pending grant")
 	}
 }

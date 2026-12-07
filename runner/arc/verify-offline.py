@@ -10,6 +10,7 @@ NAMESPACE = "ghostfleet-runners"
 SCALE_SET = "ghostfleet-trusted-ci"
 NAME_PREFIX = "r2-offline-"
 ELIGIBILITY = "ghostfleet.node-restriction.kubernetes.io/runner"
+HOSTNAME = "kubernetes.io/hostname"
 RUNNER_MANIFEST = "sha256:4037925f16bd0626196684aff1853dabd242675c82efe08f0a2d376694738d19"
 RUNNER_CONFIG = "sha256:f4b47c53d613154d683b06399dfd116546da8583e364cdb8763ec78d9c758a86"
 OFFLINE_CHECK = r"""
@@ -52,8 +53,14 @@ def need(condition, message):
         raise RuntimeError(message)
 
 
-def make_job(template, suffix, command):
+def make_job(template, suffix, command, node=None):
     template = copy.deepcopy(template)
+    if node is not None:
+        hostname = node["metadata"]["labels"][HOSTNAME]
+        selector = template["spec"].setdefault("nodeSelector", {})
+        need(selector.get(HOSTNAME, hostname) == hostname,
+             "Runner template excludes the requested lab hostname")
+        selector[HOSTNAME] = hostname
     runner, = template["spec"]["containers"]
     runner["command"] = ["/bin/bash", "-ec", command]
     runner["imagePullPolicy"] = "Never"
@@ -78,8 +85,8 @@ def wait_terminal(name):
     raise RuntimeError(f"{name}: no terminal condition")
 
 
-def verify_case(template, suffix, command, condition, node):
-    job = make_job(template, suffix, command)
+def verify_case(template, suffix, command, condition, node=None):
+    job = make_job(template, suffix, command, node)
     name = job["metadata"]["name"]
     kube("create", "-f", "-", stdin=json.dumps(job))
     try:
@@ -87,7 +94,8 @@ def verify_case(template, suffix, command, condition, node):
         pod, = pods(name)
         status, = pod["status"]["containerStatuses"]
         actual_node = pod["spec"]["nodeName"]
-        need(node is None or actual_node == node, f"{name}: unexpected node {actual_node}")
+        need(node is None or actual_node == node["metadata"]["name"],
+             f"{name}: unexpected node {actual_node}")
         imageid = status["imageID"]
         need(imageid.endswith((RUNNER_MANIFEST, RUNNER_CONFIG,
                                template["spec"]["containers"][0]["image"].split("@")[1])),
@@ -158,6 +166,8 @@ def main():
     nodes = get("nodes")["items"]
     need({node["metadata"]["name"] for node in nodes} == {"runner-lab-server", "runner-lab-agent"},
          "expected the two isolated lab nodes")
+    hostnames = {node["metadata"]["labels"].get(HOSTNAME) for node in nodes}
+    need(len(hostnames) == 2 and all(hostnames), "expected distinct lab node hostname labels")
     for node in nodes:
         need(node["metadata"]["labels"].get(ELIGIBILITY) == "trusted-ci"
              and not node["spec"].get("unschedulable")
@@ -168,13 +178,9 @@ def main():
          "run these offline checks with the missing-fixture Secret reference")
     template = scale_set["spec"]["template"]
     verify_isolation(template)
-    for target, excluded in (("runner-lab-server", "runner-lab-agent"), ("runner-lab-agent", "runner-lab-server")):
-        kube("cordon", excluded)
-        try:
-            verify_case(template, target, OFFLINE_CHECK, "Complete", target)
-        finally:
-            kube("uncordon", excluded)
-    verify_case(template, "failed", "echo EXPECTED_FAILURE; exit 42", "Failed", None)
+    for node in nodes:
+        verify_case(template, node["metadata"]["name"], OFFLINE_CHECK, "Complete", node)
+    verify_case(template, "failed", "echo EXPECTED_FAILURE; exit 42", "Failed")
     verify_cancel(template)
     need(not get("pods")["items"], "runner namespace is not empty after probes")
     need(not get("ephemeralrunners")["items"], "unexpected EphemeralRunner after probes")

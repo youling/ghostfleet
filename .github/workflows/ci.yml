@@ -74,6 +74,7 @@ jobs:
           for helper in runner/arc/*.py; do
             python3 -B -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_bytes())' "$helper"
           done
+          python3 -B -m unittest discover -s runner/arc
       - name: File handoff regression tests
         run: python3 -B -m unittest discover -s runner/file-handoff
       - name: Node slot race tests and build

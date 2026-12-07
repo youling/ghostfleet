@@ -26,12 +26,14 @@ import (
 )
 
 const (
-	resourceName   = "ghostfleet.youling.github.io/runner-slot"
-	socketName     = "runner2-node-slots.sock"
-	podSocket      = "/var/lib/kubelet/pod-resources/kubelet.sock"
-	sampleInterval = 3 * time.Second
-	sampleMaxAge   = 8 * time.Second
-	recoveryReads  = 3
+	resourceName    = "ghostfleet.youling.github.io/runner-slot"
+	runnerNamespace = "ghostfleet-runners"
+	runnerContainer = "runner"
+	socketName      = "runner2-node-slots.sock"
+	podSocket       = "/var/lib/kubelet/pod-resources/kubelet.sock"
+	sampleInterval  = 3 * time.Second
+	sampleMaxAge    = 8 * time.Second
+	recoveryReads   = 3
 )
 
 type slots struct {
@@ -43,7 +45,7 @@ type slots struct {
 	available int
 	sampledAt time.Time
 	observed  uint64
-	reserved  uint64
+	pending   map[uint64]map[string]struct{}
 	started   uint64
 	recovery  int
 	streak    int
@@ -57,58 +59,83 @@ func slotBit(id string) uint64 {
 	return uint64(1) << (index - 1)
 }
 
-func (s *slots) allocated(ctx context.Context) (uint64, error) {
+type podSlots struct {
+	allocated uint64
+	starting  map[string]struct{}
+}
+
+func (s *slots) readPodSlots(ctx context.Context) (podSlots, error) {
 	timeout, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	list, err := s.pods.List(timeout, &resources.ListPodResourcesRequest{})
 	if err != nil {
-		return 0, err
+		return podSlots{}, err
 	}
-	var ids uint64
+	view := podSlots{starting: make(map[string]struct{})}
 	for _, pod := range list.GetPodResources() {
 		for _, container := range pod.GetContainers() {
+			var assigned uint64
 			for _, binding := range container.GetDevices() {
 				if binding.GetResourceName() == resourceName {
 					for _, id := range binding.GetDeviceIds() {
 						bit := slotBit(id)
-						if bit == 0 || ids&bit != 0 {
-							return 0, errors.New("kubelet reported an invalid or duplicate runner slot")
+						if bit == 0 || (view.allocated|assigned)&bit != 0 {
+							return podSlots{}, errors.New("kubelet reported an invalid or duplicate runner slot")
 						}
-						ids |= bit
+						assigned |= bit
 					}
 				}
 			}
+			view.allocated |= assigned
+			if assigned == 0 && pod.GetNamespace() == runnerNamespace && container.GetName() == runnerContainer {
+				view.starting[pod.GetName()] = struct{}{}
+			}
 		}
 	}
-	return ids, nil
+	return view, nil
 }
 
 func (s *slots) sample(ctx context.Context) {
 	started := time.Now()
-	s.mu.Lock()
-	acknowledged := s.started
-	s.mu.Unlock()
-	allocated, allocErr := s.allocated(ctx)
 	load, loadErr := readLoad(s.scratch)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	view, allocErr := s.readPodSlots(ctx)
 	var desired int
 	if err := errors.Join(allocErr, loadErr); err != nil {
 		log.Printf("capacity sample failed: %v", err)
 	} else {
 		desired = s.budget.capacity(load)
-		s.observe(allocated, acknowledged)
+	}
+	if allocErr == nil {
+		s.observe(view)
 	}
 	s.update(desired, started)
 }
 
-func (s *slots) observe(allocated, acknowledged uint64) {
-	s.observed = allocated
-	// A successful PreStart means kubelet committed the allocation even if the Pod
-	// ended before List could see it. A later acknowledgement needs a fresh List.
-	reconciled := allocated | acknowledged
-	s.reserved &^= reconciled
-	s.started &^= reconciled
+func (s *slots) observe(view podSlots) {
+	s.observed = view.allocated
+	for bit, candidates := range s.pending {
+		for pod := range candidates {
+			if _, stillStarting := view.starting[pod]; !stillStarting {
+				delete(candidates, pod)
+			}
+		}
+		// The binding supersedes the pending grant. PreStart also proves kubelet
+		// committed it, even if the Pod both started and ended between reads.
+		if (view.allocated|s.started)&bit != 0 || len(candidates) == 0 {
+			delete(s.pending, bit)
+		}
+	}
+	s.started = 0
+}
+
+func (s *slots) held() uint64 {
+	held := s.observed | s.started
+	for bit := range s.pending {
+		held |= bit
+	}
+	return held
 }
 
 func (s *slots) update(desired int, observed time.Time) {
@@ -142,7 +169,7 @@ func (s *slots) capacity() int {
 
 func (s *slots) healthy() uint64 {
 	remaining := s.capacity()
-	held := s.observed | s.reserved
+	held := s.held()
 	var result uint64
 	for _, group := range [...]uint64{held, ^held} {
 		for i := 0; i < s.budget.maxSlots && remaining > 0; i++ {
@@ -202,11 +229,29 @@ func (s *slots) Allocate(ctx context.Context, request *device.AllocateRequest) (
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	held := s.observed | s.reserved
-	if bit == 0 || held&bit != 0 || s.healthy()&bit == 0 || bits.OnesCount64(held) >= s.capacity() {
+	if bit == 0 || s.capacity() == 0 {
 		return nil, status.Error(codes.ResourceExhausted, "slot unavailable at current host load")
 	}
-	s.reserved |= bit
+	// Kubelet 1.35 publishes the Pod before admission calls Allocate. List
+	// includes its containers before their device bindings become visible.
+	// Allocate carries no Pod identity, so retain every plausible claimant
+	// seen in this read until it disappears, gets a binding, or starts.
+	view, err := s.readPodSlots(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "read kubelet pod resources: %v", err)
+	}
+	s.observe(view)
+	held := s.held()
+	if held&bit != 0 || s.healthy()&bit == 0 || bits.OnesCount64(held) >= s.capacity() {
+		return nil, status.Error(codes.ResourceExhausted, "slot unavailable at current host load")
+	}
+	if len(view.starting) == 0 {
+		return nil, status.Error(codes.Unavailable, "no starting Runner visible in kubelet pod resources")
+	}
+	if s.pending == nil {
+		s.pending = make(map[uint64]map[string]struct{})
+	}
+	s.pending[bit] = view.starting
 	return &device.AllocateResponse{ContainerResponses: []*device.ContainerAllocateResponse{{}}}, nil
 }
 
@@ -219,7 +264,6 @@ func (s *slots) PreStartContainer(_ context.Context, request *device.PreStartCon
 	defer s.mu.Unlock()
 	bit := slotBit(ids[0])
 	// A previous kubelet admission may be completing during a plugin restart.
-	s.reserved |= bit
 	s.started |= bit
 	return &device.PreStartContainerResponse{}, nil
 }

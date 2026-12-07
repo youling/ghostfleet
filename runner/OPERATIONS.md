@@ -26,6 +26,7 @@ runner/arc/runner2.sh install charts example-owner/example-ci example-app-secret
 - 静态模式按节点硬反亲和，CPU、内存和临时存储仍由 Kubernetes requests/limits 约束。实例可从 [节点参数例子](examples/node-profiles.json)复制私有 profile。用下方命令生成初始为 0/0 的各节点 scale set。在目标站点设置并验证 Runner Group、路由和上限后再开放新池。
 - 可选节点插件在每个选定 worker 本地检查内存、临时存储和 CPU/内存 PSI。资源采样缺失或压力过高会收紧新任务准入，已有 Pod 由 K3s 管理。每个 Runner Pod 要请求和限制一个 `ghostfleet.youling.github.io/runner-slot`。插件的单任务预算须覆盖该节点所有拟接入 Runner 容器的最大内存、临时存储上限。给 kubelet 留主机资源，并核对 K3s 实际使用的临时盘、Node allocatable 及设备插件 socket。
 - 部署插件前，在 K3s 1.35 Linux 环境根据实例配置核验 [kubelet drop-in](node-slots/99-runner2-host-reserve.conf.example)、[预算环境文件](node-slots/budget.env.example)和 [systemd unit](node-slots/runner2-node-slots.service)。用 Go 1.25 或兼容的较新版本在 `runner/node-slots/` 执行 `CGO_ENABLED=0 go build -trimpath -o runner2-node-slots .`。按 unit 路径在获准节点部署二进制和预算文件，再观察资源上报。每次滚动安装前验证该节点的 PSI 及 kubelet pod-resources 接口可读。
+- 保持 K3s 1.35 默认启用的 `KubeletPodResourcesListUseActivePods`。插件依靠该视图跟踪 `ghostfleet-runners` 命名空间内仍在启动的 `runner` 容器，在 kubelet 确认分配或取消的 Pod 从视图消失后对账。
 - 将现有静态池切到插件前，先设所有相关池为 0/0 并确认 Runner 命名空间已清空。保留原 scale set JSON，使用 [prepare_slot_pool.py](arc/prepare_slot_pool.py)对最新 pool 与 Pod 清单生成带 `resourceVersion` 前置条件的补丁，并同步更新声明式 Helm values。遇到资源版本变更重新取样。回退使用 `--rollback-from` 和同样的排空步骤。启池之前确认所有目标节点已上报容量。
 
 ```bash
@@ -38,7 +39,7 @@ python3 -B runner/arc/render_node_pools.py runner/examples/node-profiles.json re
 
 ## 验收和异常对账
 
-- 隔离实验先用 [离线验收脚本](arc/verify-offline.py)核对受限 Pod、权限、取消和清理。脚本会创建并回收测试 Job，临时 cordon 指定的两个合成节点。仅在 `ghostfleet-runner-lab` context、专用的 `runner-lab-server` / `runner-lab-agent` 节点以及引用 `runner2-missing-fixture` 的实验 pool 使用。
+- 隔离实验先用 [离线验收脚本](arc/verify-offline.py)核对受限 Pod、权限、取消和清理。测试 Job 用 hostname 标签分别选中两个实验节点，由调度器按节点的当前状态判断能否落位。仅在 `ghostfleet-runner-lab` context、专用的 `runner-lab-server` / `runner-lab-agent` 节点以及引用 `runner2-missing-fixture` 的实验 pool 使用。
 - 再用 [GitHub 验收工作流](examples/acceptance-workflow.yml)分别检查成功、确定性失败和取消。把仓库、workflow、commit、run、attempt、job、runner 和 Pod 身份对齐。验证平台确实能下载日志，核验制品并观察 Runner、Pod 回收。单独对账队列耗时和任务耗时。用获准的真实任务确认站点适用性。
 - 调用超时或回执不全时，用 [reconcile.py](arc/reconcile.py)只读查询确切的一次执行。结合 Pod/Runner 记录确认是否已有外部效果，再决定是否重试。Job terminal、日志可下载和清理完成分别取证。
 - 当 Job 已可见却取不到日志或制品时，先看对应 GitHub 回执和 Runner 出口，区分下载链路故障、工作流自身失败和仍排队。保留必要摘要和状态，按站点数据规则处理原始日志。
@@ -57,10 +58,11 @@ python3 -B runner/arc/render_node_pools.py runner/examples/node-profiles.json re
 - Static scheduling uses hard pod anti-affinity across the same trusted Runner class. Kubernetes enforces pod resource requests and limits. Copy the synthetic node profile into site-owned configuration and render per-node scale sets with the command above. Pools render paused at 0/0. Check Runner Group, route and capacity before enabling a pool.
 - The optional host-local plugin uses RAM, scratch-disk space and CPU/memory PSI. Missing samples and high pressure reduce new admissions. K3s manages already-running pods. Each Runner pod requests and limits one `ghostfleet.youling.github.io/runner-slot`. Size the plugin's RAM and storage per-job budget for the highest Runner container limit on that node. Verify actual K3s scratch storage, kubelet reservations, allocatable resources and kubelet sockets.
 - Build on Linux with `CGO_ENABLED=0 go build -trimpath -o runner2-node-slots .` from `runner/node-slots/` using Go 1.25 or a compatible later version. Review the linked systemd, environment and K3s 1.35 drop-in examples above for the target environment. Verify PSI and kubelet pod-resources access and check the advertised resource before admitting jobs.
+- Keep `KubeletPodResourcesListUseActivePods` enabled, as it is by default in K3s 1.35. The plugin uses this view to track starting `runner` containers in `ghostfleet-runners` and reconcile grants when kubelet confirms them or canceled pods disappear.
 - Use `--host-load-slots` to render new adaptive pools. For an existing pool, pause all affected pools at 0/0 and wait for the runner namespace to drain. Save the original scale-set JSON. Use `prepare_slot_pool.py` with fresh pool and pod reads to generate a resource-version-bound patch, and update declarative Helm values. On resource-version conflict, refresh the inputs. Use `--rollback-from` with the retained snapshot only after pausing and draining again.
 
 ### Acceptance and reconciliation
 
-- The offline script creates and cleans up test jobs and briefly cordons one lab node at a time. Run it only against `ghostfleet-runner-lab` with the two named lab nodes and a scale set that references the missing-fixture Secret.
+- The offline script selects each lab node by its hostname label on the test Job. The scheduler honors current node availability. Run it only against `ghostfleet-runner-lab` with the two named lab nodes and a scale set that references the missing-fixture Secret.
 - The acceptance workflow exercises success, expected failure and cancellation. Correlate repository, workflow, commit, run, attempt, job, runner and pod identity. Verify log retrieval, artifact checks and cleanup separately. Measure queue wait separately from execution. Use approved real work for site acceptance.
 - After a timeout or partial receipt, use the read-only reconciler and workload records to establish exact provider and pod state before retrying. Keep job result, log retrieval, artifact verification and cleanup as separately verifiable facts. Diagnose any download failure with the matching GitHub receipt and Runner egress policy. Retain operational evidence according to the site's data rules.
