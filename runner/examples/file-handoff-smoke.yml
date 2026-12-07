@@ -1,0 +1,133 @@
+name: Runner file handoff smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Approved task coordinate
+        required: true
+        type: string
+      bundle_sha256:
+        description: SHA-256 of bundle.zip from the operator receipt
+        required: true
+        type: string
+      bundle_inline:
+        description: Base64 bundle for small non-sensitive fixtures
+        type: string
+      source_run:
+        description: Same-repository producer run ID
+        type: string
+      source_artifact:
+        description: Artifact ID carrying only bundle.zip
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  handoff:
+    if: ${{ github.event.repository.private && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ghostfleet-trusted-ci
+    timeout-minutes: 15
+    env:
+      HANDOFF: runner/file-handoff/file_handoff.py
+      TASK: ${{ inputs.task }}
+      BUNDLE_SHA: ${{ inputs.bundle_sha256 }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+      SOURCE_ARTIFACT: ${{ inputs.source_artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select the input source
+        shell: bash
+        env:
+          RUNNER_HANDOFF_INLINE: ${{ inputs.bundle_inline }}
+        run: |
+          python3 -I -B -c '
+          import os, re
+          run, artifact, inline = (os.environ[k] for k in ("SOURCE_RUN", "SOURCE_ARTIFACT", "RUNNER_HANDOFF_INLINE"))
+          valid = lambda v: re.fullmatch(r"[1-9][0-9]{0,15}", v) and int(v) <= 2**53 - 1
+          if not ((inline and not run and not artifact) or (not inline and all(valid(v) for v in (run, artifact)))):
+              raise SystemExit("Supply an inline bundle or an exact same-repository run and artifact")
+          '
+      - name: Check provider size and run before download
+        if: ${{ inputs.source_artifact != '' }}
+        shell: bash
+        env:
+          HANDOFF_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I -B - <<'PY'
+          import importlib.util, json, os, urllib.request
+
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          spec = importlib.util.spec_from_file_location('handoff', os.environ['HANDOFF'])
+          handoff = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(handoff)
+          repo, artifact, run = (os.environ[k] for k in ('GITHUB_REPOSITORY', 'SOURCE_ARTIFACT', 'SOURCE_RUN'))
+          req = urllib.request.Request('https://api.github.com' + f'/repos/{repo}/actions/artifacts/{artifact}', headers={
+              'Authorization': 'Bearer ' + os.environ['HANDOFF_READ_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+          })
+          with urllib.request.build_opener(RejectRedirect).open(req, timeout=15) as response:
+              info = json.loads(response.read(64 * 1024))
+          size = info.get('size_in_bytes')
+          if (info.get('expired') is not False or type(size) is not int or not 0 < size <= handoff.MAX_TRANSPORT
+                  or str(info.get('id')) != artifact or str((info.get('workflow_run') or {}).get('id')) != run):
+              raise SystemExit('Artifact does not match the permitted run or size')
+          PY
+      - name: Download the exact producer artifact
+        if: ${{ inputs.source_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run }}
+          artifact-ids: ${{ inputs.source_artifact }}
+          github-token: ${{ github.token }}
+          skip-decompress: true
+          path: ${{ runner.temp }}/runner-handoff-provider
+      - name: Verify and stage the task files
+        shell: bash
+        env:
+          RUNNER_HANDOFF_INLINE: ${{ inputs.bundle_inline }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/runner-handoff-work"
+          source=(--inline)
+          if [[ -n "$SOURCE_ARTIFACT" ]]; then
+            shopt -s nullglob
+            archives=("$RUNNER_TEMP/runner-handoff-provider/"*.zip)
+            [[ "${#archives[@]}" == 1 && -f "${archives[0]}" && ! -L "${archives[0]}" ]]
+            source=(--artifact "${archives[0]}")
+          fi
+          python3 -I -B "$HANDOFF" receive "${source[@]}" --direction input \
+            --task "$TASK" --sha256 "$BUNDLE_SHA" --job-temp "$RUNNER_TEMP/runner-handoff-work" \
+            > "$RUNNER_TEMP/runner-handoff-work/input-receipt.json"
+      - name: Publish a smoke result
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/runner-handoff-work"
+          python3 -I -B - "$work" <<'PY'
+          import json, sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          receipt = json.loads((work / 'input-receipt.json').read_bytes())
+          result = {'result': 'passed', 'files': receipt['files'], 'input_sha256': receipt['sha256']}
+          (work / 'result.json').write_text(json.dumps(result) + '\n', encoding='utf-8')
+          PY
+          python3 -I -B "$HANDOFF" pack --direction output --task "$TASK" --ttl 86400 \
+            "$work/bundle.zip" "$work/result.json" > "$work/result-receipt.json"
+          cat "$work/result-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runner-handoff-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-handoff-work/bundle.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Clean task scratch
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${RUNNER_TEMP:?}/runner-handoff-work" "${RUNNER_TEMP:?}/runner-handoff-provider"

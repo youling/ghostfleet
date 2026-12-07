@@ -1,0 +1,10 @@
+# Static pools admit one Runner Pod per node.
+template:
+  spec:
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                ghostfleet.youling.github.io/runner-class: trusted-ci
+            topologyKey: kubernetes.io/hostname
