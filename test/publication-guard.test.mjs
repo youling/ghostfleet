@@ -72,6 +72,24 @@ test("allows reviewed public repositories without allowing all GitHub URLs", () 
   assert.ok(scanText(unknown).some((x) => x.rule === "unreviewed-endpoint"));
 });
 
+test("allows GitHub service origins without admitting arbitrary API URLs", () => {
+  for (const host of ["github.com", "api.github.com"]) {
+    const origin = "https://" + host;
+    assert.deepEqual(scanText(origin), []);
+    for (const suffix of ["/repos/unreviewed-owner/private-repository", "/?q=unreviewed", "/#unreviewed", ":444"]) {
+      assert.ok(scanText(origin + suffix).some((finding) => finding.rule === "unreviewed-endpoint"));
+    }
+  }
+});
+
+test("allows the official Runner entrypoint only in its scale-set values", () => {
+  const command = 'command: ["/home/' + 'runner/run.sh"]';
+  const values = "runner/arc/scale-set.yaml";
+  assert.deepEqual(scanText("        " + command, values), []);
+  assert.ok(scanText(command, "runner/example.yaml").some((finding) => finding.rule === "home-path"));
+  assert.ok(scanText(command + " # extra content", values).some((finding) => finding.rule === "home-path"));
+});
+
 test("the CLI rejects unscannable tracked files instead of silently skipping them", async (t) => {
   const script = fileURLToPath(new URL("../scripts/publication-guard.mjs", import.meta.url));
   const policy = readFileSync(new URL("../publication-policy.json", import.meta.url));

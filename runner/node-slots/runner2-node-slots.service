@@ -1,0 +1,21 @@
+[Unit]
+Description=Runner 2.0 node-local capacity admission
+
+[Service]
+Type=simple
+Environment=RUNNER_CPU_PRESSURE=30 RUNNER_MEMORY_PRESSURE=5
+EnvironmentFile=/etc/runner2-node-slots/budget.env
+ExecStart=/opt/runner2-node-slots/runner2-node-slots -max-slots=${RUNNER_NODE_MAX} -host-memory-mib=${RUNNER_HOST_MEMORY_MIB} -job-memory-mib=${RUNNER_JOB_MEMORY_MIB} -host-disk-mib=${RUNNER_HOST_DISK_MIB} -job-disk-mib=${RUNNER_JOB_DISK_MIB} -scratch=${RUNNER_SCRATCH} -cpu-pressure=${RUNNER_CPU_PRESSURE} -memory-pressure=${RUNNER_MEMORY_PRESSURE}
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectControlGroups=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/kubelet/device-plugins
+
+[Install]
+WantedBy=multi-user.target

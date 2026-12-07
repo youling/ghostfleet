@@ -1,0 +1,64 @@
+runnerScaleSetName: ghostfleet-trusted-ci
+minRunners: 0
+maxRunners: 2
+controllerServiceAccount:
+  namespace: ghostfleet-runner-system
+  name: ghostfleet-arc-controller
+listenerTemplate:
+  spec:
+    nodeSelector:
+      kubernetes.io/os: linux
+      kubernetes.io/arch: amd64
+      ghostfleet.node-restriction.kubernetes.io/runner: trusted-ci
+    containers:
+      - name: listener
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+template:
+  metadata:
+    labels:
+      ghostfleet.youling.github.io/runner-class: trusted-ci
+  spec:
+    serviceAccountName: ghostfleet-runner-job
+    automountServiceAccountToken: false
+    restartPolicy: Never
+    enableServiceLinks: false
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1001
+      runAsGroup: 1001
+      seccompProfile:
+        type: RuntimeDefault
+    nodeSelector:
+      kubernetes.io/os: linux
+      kubernetes.io/arch: amd64
+      ghostfleet.node-restriction.kubernetes.io/runner: trusted-ci
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            ghostfleet.youling.github.io/runner-class: trusted-ci
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+        imagePullPolicy: IfNotPresent
+        command: ["/home/runner/run.sh"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+            ephemeral-storage: 1Gi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+            ephemeral-storage: 4Gi
