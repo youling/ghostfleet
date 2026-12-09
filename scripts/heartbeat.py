@@ -3,6 +3,7 @@
 """One-shot reporting and one-time installation. Never configures SSH/providers."""
 from __future__ import annotations
 import argparse
+import base64
 import getpass
 import hashlib
 import json
@@ -19,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1'
+VERSION = '1.1.1'
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -125,8 +126,13 @@ def post_json(origin: str, path: str, body: dict, token: str | None = None,
         raise ClientError('INVALID_RESPONSE') from None
 
 def validate_config(config: dict, allow_loopback: bool = False) -> dict:
-    if not isinstance(config, dict) or set(config) != {'origin', 'node_uid', 'reporting_token', 'units'}:
+    required = {'origin', 'node_uid', 'reporting_token', 'units'}
+    if not isinstance(config, dict) or not required <= config.keys() <= required | {'restore_ticket_id'}:
         raise ClientError('INVALID_CONFIG')
+    if 'restore_ticket_id' in config:
+        ticket = config['restore_ticket_id']
+        if not isinstance(ticket, str) or not TICKET.fullmatch(ticket):
+            raise ClientError('INVALID_TICKET')
     check_origin(config['origin'], allow_loopback)
     if not isinstance(config['node_uid'], str) or not UID.fullmatch(config['node_uid']): raise ClientError('INVALID_NODE_UID')
     if not isinstance(config['reporting_token'], str) or not TOKEN.fullmatch(config['reporting_token']): raise ClientError('INVALID_REPORTING_TOKEN')
@@ -268,14 +274,31 @@ def atomic_write(path: Path, data: bytes, mode: int) -> None:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data); stream.flush(); os.fsync(stream.fileno())
         os.replace(tmp, path)
+        sync_directory(path.parent)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
+
+
+def sync_directory(path: Path) -> None:
+    directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 def safe_parent(path: Path, mode: int = 0o755) -> None:
     # Root effects use only fixed paths, never pathnames returned by the server.
     for parent in [path, *path.parents]:
         if parent.is_symlink(): raise ClientError('PARENT_SYMLINK_REFUSED')
-    path.mkdir(parents=True, exist_ok=True, mode=mode)
+    try:
+        path.mkdir(parents=True, mode=mode)
+    except FileExistsError:
+        if not path.is_dir():
+            raise ClientError('INSTALL_PARENT_NOT_DIRECTORY') from None
+    else:
+        # The bootstrap's restrictive umask must not hide a newly created
+        # program directory from the systemd DynamicUser reporter.
+        path.chmod(mode)
     if path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o022:
         raise ClientError('UNSAFE_PARENT_OWNER_OR_MODE')
 
@@ -302,14 +325,6 @@ def systemctl(*args: str) -> None:
     p = subprocess.run(['/usr/bin/systemctl', *args], timeout=50, capture_output=True, check=False)
     if p.returncode: raise ClientError('SYSTEMD_ACTION_FAILED_SEE_LOCAL_JOURNAL')
 
-def install_claimed_reporter(config: dict, source: bytes, existing: dict | None = None) -> None:
-    if existing and config['node_uid'] != existing['node_uid']: raise ClientError('NODE_IDENTITY_CONFLICT')
-    if existing: systemctl('stop', TIMER.name, SERVICE.name)
-    install_files(config, source)
-    systemctl('daemon-reload')
-    systemctl('enable', '--now', TIMER.name)
-    systemctl('start', SERVICE.name)
-
 def install(args) -> None:
     if os.geteuid() != 0: raise ClientError('INSTALL_REQUIRES_OWNER_ROOT_CEREMONY')
     if sys.platform != 'linux' or not sys.stdin.isatty():
@@ -318,25 +333,69 @@ def install(args) -> None:
     check_owned_files()
     if CONFIG.is_symlink() or MANIFEST.is_symlink(): raise ClientError('TARGET_SYMLINK_REFUSED')
     existing = load_config(CONFIG) if CONFIG.exists() else None
-    if existing and not args.replace: raise ClientError('ALREADY_INSTALLED_USE_REPAIR_OR_EXPLICIT_REPLACE')
-    units = {'ssh': args.ssh_unit, 'cloudflared': args.cloudflared_unit, 'tailscaled': args.tailscaled_unit}
+    restore_uid = args.restore_node
+    if restore_uid is not None:
+        if not UID.fullmatch(restore_uid): raise ClientError('INVALID_NODE_UID')
+        if existing and (existing['node_uid'] != restore_uid or existing['origin'] != origin):
+            raise ClientError('NODE_IDENTITY_CONFLICT')
+        if not args.ticket: raise ClientError('RESTORE_TICKET_REQUIRED')
+    elif existing and not args.replace:
+        raise ClientError('ALREADY_INSTALLED_USE_REPAIR_OR_EXPLICIT_REPLACE')
+    defaults = existing['units'] if restore_uid and existing else DEFAULT_UNITS
+    units = {role: getattr(args, role + '_unit') for role in defaults}
+    units = {role: defaults[role] if unit is None else unit for role, unit in units.items()}
     if any(not UNIT.fullmatch(v) for v in units.values()): raise ClientError('INVALID_UNIT_MAP')
     for parent, mode in [(CONFIG.parent, 0o700), (SCRIPT.parent, 0o755), (SERVICE.parent, 0o755)]:
         safe_parent(parent, mode)
     ticket = args.ticket or input('Ticket ID: ').strip()
     if not TICKET.fullmatch(ticket): raise ClientError('INVALID_TICKET')
+    if restore_uid and existing and existing.get('restore_ticket_id') == ticket:
+        finish_restore({**existing, 'units': units})
+        return
     code = getpass.getpass('One-time 8-digit code: ').strip()
     if not re.fullmatch(r'\d{8}', code, flags=re.ASCII): raise ClientError('INVALID_CODE')
     claim = {'short_code': code}
-    if existing: claim['expected_node_uid'] = existing['node_uid']
+    if restore_uid:
+        claim.update(expected_node_uid=restore_uid, restore=True)
+    elif existing:
+        claim['expected_node_uid'] = existing['node_uid']
     try: received = post_json(origin, '/v1/enrollment-tickets/' + ticket + '/claim', claim)
     except ClientError as error:
         # Network outcome can be ambiguous. Never automatically claim again.
         raise ClientError(str(error) + '; CLAIM_NOT_RETRIED_REISSUE_SAME_NODE_IF_NEEDED') from None
     config = validate_config({'origin': origin, 'node_uid': received.get('node_uid'),
                               'reporting_token': received.get('reporting_token'), 'units': units})
-    install_claimed_reporter(config, Path(__file__).read_bytes(), existing)
-    print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
+    expected_uid = restore_uid or (existing and existing['node_uid'])
+    if expected_uid and config['node_uid'] != expected_uid:
+        raise ClientError('NODE_IDENTITY_CONFLICT')
+    if restore_uid:
+        config['restore_ticket_id'] = ticket
+        finish_restore(config)
+    else:
+        install_claimed_reporter(config, Path(__file__).read_bytes(), existing)
+        print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
+
+
+def install_claimed_reporter(config: dict, source: bytes, existing: dict | None = None) -> None:
+    """Install the already-claimed reporter from the managed bootstrap."""
+    if existing and existing['node_uid'] != config['node_uid']:
+        raise ClientError('NODE_IDENTITY_CONFLICT')
+    if existing:
+        systemctl('stop', TIMER.name, SERVICE.name)
+    install_files(config, source)
+    activate_reporter('start')
+
+
+def activate_reporter(action: str) -> None:
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', TIMER.name)
+    systemctl(action, SERVICE.name)
+
+
+def finish_restore(config: dict) -> None:
+    install_files(config, Path(__file__).read_bytes())
+    activate_reporter('restart')
+    print('GF_ORIGINAL_NODE_HEARTBEAT_OK ' + config['node_uid'])
 
 def repair() -> None:
     if os.geteuid() != 0: raise ClientError('REPAIR_REQUIRES_ROOT')
@@ -344,6 +403,101 @@ def repair() -> None:
     install_files(config, Path(__file__).read_bytes())
     systemctl('daemon-reload'); systemctl('enable', '--now', TIMER.name); systemctl('start', SERVICE.name)
     print('GF_REPAIRED; NO_NEW_TICKET_OR_NODE')
+
+def upgrade_journal() -> Path:
+    return CONFIG.with_name('presence-upgrade.json')
+
+
+def read_installed(path: Path, limit: int) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ClientError('UPGRADE_INSTALLATION_INCOMPLETE')
+    info = path.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_size > limit:
+        raise ClientError('UNSAFE_INSTALLED_FILE')
+    return path.read_bytes()
+
+
+def checked_manifest(raw: bytes) -> dict:
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get('protocol') != 'ghostfleet-presence-install/v1'
+        or not isinstance(data.get('files'), dict) or set(data['files']) != {str(SCRIPT), str(SERVICE), str(TIMER)}
+        or any(not isinstance(v, str) or not re.fullmatch(r'[a-f0-9]{64}', v) for v in data['files'].values())):
+        raise ClientError('INVALID_INSTALL_MANIFEST')
+    return data
+
+
+def validate_units(manifest: dict) -> None:
+    for unit in (SERVICE, TIMER):
+        if hashlib.sha256(read_installed(unit, 16384)).hexdigest() != manifest['files'][str(unit)]:
+            raise ClientError('LOCAL_UNIT_DRIFT')
+
+
+def clear_upgrade_journal() -> None:
+    journal = upgrade_journal()
+    journal.unlink()
+    sync_directory(journal.parent)
+
+
+def rollback_upgrade(config: dict) -> None:
+    journal = json.loads(read_installed(upgrade_journal(), 512 * 1024))
+    if journal.get('node_uid') != config['node_uid'] or journal.get('origin') != config['origin']:
+        raise ClientError('UPGRADE_JOURNAL_IDENTITY_MISMATCH')
+    manifest_bytes = base64.b64decode(journal['manifest'], validate=True)
+    manifest = checked_manifest(manifest_bytes)
+    old_script = base64.b64decode(journal['reporter'], validate=True)
+    if hashlib.sha256(old_script).hexdigest() != manifest['files'][str(SCRIPT)]:
+        raise ClientError('UPGRADE_JOURNAL_DIGEST_MISMATCH')
+    validate_units(manifest)
+    atomic_write(SCRIPT, old_script, 0o755)
+    atomic_write(MANIFEST, manifest_bytes, 0o600)
+    systemctl('restart', SERVICE.name)
+    clear_upgrade_journal()
+
+
+def upgrade(args) -> None:
+    """Upgrade an existing reporter without touching its credentials or units."""
+    source = Path(__file__).read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    if args.sha256 != digest or MARKER.encode() not in source[:160]:
+        raise ClientError('UPGRADE_ARTIFACT_DIGEST_MISMATCH')
+    check_origin(args.origin)
+    for parent in (CONFIG.parent, SCRIPT.parent, SERVICE.parent):
+        if not parent.is_dir():
+            raise ClientError('UPGRADE_INSTALLATION_INCOMPLETE')
+        safe_parent(parent)
+    config = load_config(CONFIG)
+    if config['node_uid'] != args.expected_node_uid or config['origin'] != args.origin:
+        raise ClientError('NODE_IDENTITY_CONFLICT')
+    journal = upgrade_journal()
+    if journal.is_symlink() or journal.exists():
+        rollback_upgrade(config)
+    old_script = read_installed(SCRIPT, 262144)
+    old_manifest = read_installed(MANIFEST, 16384)
+    manifest = checked_manifest(old_manifest)
+    validate_units(manifest)
+    if hashlib.sha256(old_script).hexdigest() != manifest['files'][str(SCRIPT)]:
+        raise ClientError('LOCAL_REPORTER_DRIFT')
+    systemctl('is-enabled', '--quiet', TIMER.name)
+    systemctl('is-active', '--quiet', TIMER.name)
+    if source == old_script:
+        systemctl('restart', SERVICE.name)
+        print('GF_UPGRADE_UNCHANGED ' + VERSION)
+        return
+
+    saved = {'node_uid': config['node_uid'], 'origin': config['origin'],
+             'reporter': base64.b64encode(old_script).decode(),
+             'manifest': base64.b64encode(old_manifest).decode()}
+    atomic_write(journal, json.dumps(saved).encode(), 0o600)
+    try:
+        manifest['files'][str(SCRIPT)] = digest
+        atomic_write(SCRIPT, source, 0o755)
+        atomic_write(MANIFEST, json.dumps(manifest).encode(), 0o600)
+        systemctl('restart', SERVICE.name)
+    except (ClientError, OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        rollback_upgrade(config)
+        raise ClientError('GF_UPGRADE_FAILED_ROLLED_BACK') from None
+    clear_upgrade_journal()
+    print('GF_UPGRADE_OK ' + VERSION)
 
 def remove() -> None:
     if os.geteuid() != 0: raise ClientError('REMOVE_REQUIRES_ROOT')
@@ -362,6 +516,30 @@ def remove() -> None:
     systemctl('daemon-reload')
     print('GF_REMOVED; REVOKE_REPORTING_IN_PANEL_SEPARATELY; SSH_UNCHANGED')
 
+def mutate(args) -> None:
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ClientError('LINUX_ROOT_REQUIRED')
+    import fcntl
+
+    lock_dir = Path('/run/ghostfleet-presence')
+    safe_parent(lock_dir, 0o700)
+    fd = os.open(lock_dir / 'maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ClientError('LOCAL_MAINTENANCE_IN_PROGRESS') from None
+        if args.action == 'upgrade':
+            upgrade(args)
+            return
+        journal = upgrade_journal()
+        if journal.exists() or journal.is_symlink():
+            raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
+        if args.action == 'install': install(args)
+        elif args.action == 'repair': repair()
+        else: remove()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -371,17 +549,22 @@ def main() -> int:
     p.add_argument('--allow-loopback-http', action='store_true', help='isolated local tests only; never permits public HTTP')
     commands.add_parser('probe')
     p = commands.add_parser('install')
-    p.add_argument('--origin', required=True); p.add_argument('--ticket'); p.add_argument('--replace', action='store_true')
-    for role, unit in DEFAULT_UNITS.items(): p.add_argument('--' + role + '-unit', default=unit)
+    p.add_argument('--origin', required=True); p.add_argument('--ticket')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--replace', action='store_true')
+    mode.add_argument('--restore-node', metavar='NODE_UID')
+    for role in DEFAULT_UNITS: p.add_argument('--' + role + '-unit')
+    p = commands.add_parser('upgrade')
+    p.add_argument('--origin', required=True)
+    p.add_argument('--expected-node-uid', required=True)
+    p.add_argument('--sha256', required=True)
     commands.add_parser('repair'); commands.add_parser('remove')
     args = parser.parse_args()
     try:
         if args.action == 'report':
             report(load_config(args.config, args.allow_loopback_http), args.allow_loopback_http, args.service_state_file)
         elif args.action == 'probe': probe()
-        elif args.action == 'install': install(args)
-        elif args.action == 'repair': repair()
-        else: remove()
+        else: mutate(args)
         return 0
     except ClientError as error:
         print('GF_ERROR ' + str(error), file=sys.stderr); return 1

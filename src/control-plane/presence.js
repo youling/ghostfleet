@@ -142,8 +142,11 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ expires_at }, true, 201);
     }
     if (method === 'POST' && path === '/v0/enrollment-tickets') {
-      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id'], []);
+      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore'], []);
       const managed = body.profile === MANAGED_PROFILE;
+      const restoring = body.restore === true;
+      if (own(body, 'restore') && (!restoring || !body.node_uid || managed ||
+          own(body, 'label') || own(body, 'attempt_id'))) reject('INVALID_RESTORE_REQUEST');
       if (own(body, 'profile') && !managed) reject('INVALID_ENROLLMENT_PROFILE');
       if (managed ? typeof body.request_id !== 'string' || !PAIR.test(body.request_id) : own(body, 'request_id')) {
         reject('ENROLLMENT_REQUEST_INVALID');
@@ -188,6 +191,7 @@ export function dispatch(input, state, now = Date.now()) {
         : String(randomInt(100_000_000)).padStart(8, '0');
       const ticket = { ticket_id: ticketId, node_uid: uid, code_digest: digest(code),
         state: 'ISSUED', created_at: iso(now), expires_at: iso(now + TICKET_TTL_MS), failed_claims: 0,
+        ...(restoring ? { restore: true } : {}),
         ...(attempt ? { attempt_id: attempt, attempt_label: label } : {}),
         ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha, request_id: body.request_id,
           ...(body.node_uid ? { attempt_node_uid: body.node_uid } : {}) } : {}) };
@@ -203,7 +207,7 @@ export function dispatch(input, state, now = Date.now()) {
       // Reporter-only replacement retains the original immediate revocation behavior.
       state.nodes[uid] = { ...(existing ?? { node_uid: uid, node_id: uid, platform: 'linux', lifecycle: 'PROVISIONAL' }),
         label: label ?? existing.label ?? existing.node_id,
-        reporting: (managed && existing?.reporting) ||
+        reporting: ((managed || restoring) && existing?.reporting) ||
           { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null },
         ...(managed ? { managed_enrollment: { ...(existing?.managed_enrollment ?? {}), ticket_id: ticketId } } : {}) };
       tickets[ticketId] = ticket;
@@ -233,8 +237,9 @@ export function dispatch(input, state, now = Date.now()) {
     match = /^\/v1\/enrollment-tickets\/([^/]+)\/claim$/.exec(path);
     const managedClaim = path === '/v1/managed-enrollment/claim';
     if (method === 'POST' && (match || managedClaim)) {
-      shape(body, managedClaim ? ['short_code', 'request_id', 'request_secret', 'expected_node_uid'] : ['short_code', 'expected_node_uid'],
+      shape(body, managedClaim ? ['short_code', 'request_id', 'request_secret', 'expected_node_uid'] : ['short_code', 'expected_node_uid', 'restore'],
         managedClaim ? ['short_code', 'request_id', 'request_secret'] : ['short_code']);
+      if (own(body, 'restore') && (body.restore !== true || !body.expected_node_uid)) reject('INVALID_RESTORE_REQUEST');
       if (body.expected_node_uid !== undefined &&
           (typeof body.expected_node_uid !== 'string' || !UID.test(body.expected_node_uid))) reject('INVALID_NODE_UID');
       let t;
@@ -261,11 +266,13 @@ export function dispatch(input, state, now = Date.now()) {
         reject('TICKET_CODE_INVALID', 403, true);
       }
       if (body.expected_node_uid && body.expected_node_uid !== t.node_uid) reject('NODE_IDENTITY_CONFLICT', 409);
+      if (Boolean(body.restore) !== Boolean(t.restore)) reject('TICKET_PURPOSE_CONFLICT', 409);
       const node = nodeAt(state, t.node_uid);
       if (managedClaim) {
         if (node.managed_enrollment?.ticket_id !== t.ticket_id) reject('TICKET_NOT_CLAIMABLE', 409);
         node.reporting = { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null };
       } else if (node.managed_enrollment) reject('ENROLLMENT_PROFILE_CONFLICT', 409);
+      if (t.restore) node.reporting = { last_seen_at: null, last_report: null, revoked_at: null };
       const token = 'gf_hb_' + randomBytes(32).toString('base64url');
       node.reporting.digest = digest(token); node.reporting.registered_at = iso(now);
       t.state = 'CONSUMED'; t.code_digest = null;

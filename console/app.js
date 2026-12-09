@@ -11,12 +11,13 @@ const copy = {
     accessMissing:'面板的 Cloudflare Access 验证尚未配置完成。请联系实例所有者。',
     accessDisconnected:'已断开面板。重新打开面板可复用当前 Cloudflare Access 会话。',
     boundary:'“在线”仅表示最近收到本节点心跳；服务栏是本机进程观测，不代表 Cloudflare/Tailscale 入口或 SSH 登录已通过。',
-    create:'注册心跳', retryTicket:'核对票据', issueUncertain:'尚未收到签发结果，可用「核对票据」查看同一请求。', ticketRecovered:'已找回原节点。短码仅显示一次，如未保存，请在该节点行重发票据。节点：', label:'节点名称', columns:['节点','心跳状态','最后收到','SSH','Cloudflare','Tailscale','操作'],
-    reissue:'重发票据', revoke:'撤销上报', replaceConfirm:'重发将使该节点旧心跳凭据失效，但不改变 SSH。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
+    create:'注册心跳', retryTicket:'核对票据', issueUncertain:'尚未收到签发结果，可用「核对票据」查看同一请求。', ticketRecovered:'已找回原节点。短码仅显示一次，如未保存，请在该节点行重发票据。节点：', label:'节点名称', columns:['节点','心跳状态','上报器版本','最后收到','SSH','Cloudflare','Tailscale','操作'],
+    reissue:'重发票据', revoke:'撤销上报', replaceConfirm:'恢复票据绑定原节点，认领成功后轮换旧心跳凭据。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
+    versionUnknown:'未收到上报', versionLast:'最近一次心跳中的版本', copyUpgrade:'复制上报器升级命令', upgradeCopied:'升级命令已复制。在目标节点使用 root 执行。',
     reporterProfile:'仅心跳', managedProfile:'完全纳管下位机', profileLabel:'纳管模式', managedCreate:'签发短码', managedUnavailable:'完全纳管引导尚未发布', managedRoot:'在目标机的 GhostFleet 纳管入口输入域名和短码。', managedReplace:'为同一节点重发完全纳管短码？', managedUpgrade:'完全纳管', managedUpgradeConfirm:'为这个现有节点签发完全纳管短码？', domain:'纳管域名', selectRequest:'选择目标机显示的配对请求',
     managedState:{ISSUED:'待领取',CONSUMED:'已领取，等待后续验收',REVOKED:'票据已撤销',EXPIRED:'票据已过期',LOCKED:'票据已锁定'},
     delivery:'一次性纳管材料', warning:'短码只在本次显示。响应丢失或安装中断时，先检查同一节点，不要重复创建节点。',
-    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在目标 Linux 终端运行这一行命令。须已有可信 CA、curl 或 wget 和 sha256sum；命令先校验下载脚本，非 root 时请求 sudo，仅在缺少 Python 时安装 python3，不做系统升级。已有 Python 需为 3.10+。短码仍在终端隐藏提示中输入。已有节点重发自动使用 --replace。',
+    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在目标 Linux 终端运行这一行命令。须已有可信 CA、curl 或 wget 和 sha256sum；命令先校验下载脚本，非 root 时请求 sudo，仅在缺少 Python 时安装 python3，不做系统升级。已有 Python 需为 3.10+。短码仍在终端隐藏提示中输入。恢复票据绑定原节点 UID。',
     footer:'面板中断不会切断现有 SSH。节点端没有命令接收器、任务队列或常驻 Agent。',
     empty:'尚无节点。', noInstaller:'安装材料未发布，暂不能生成纳管票据。', uncertain:'操作结果不确定：先刷新列表并核对同一节点，不要盲目重试。',
     stale:'刷新失败，当前显示是旧快照，不代表实时在线状态。', copied:'安装命令已复制；独立短码不在命令中。', online:'在线', total:'节点', read:'仅查看', operator:'操作员', readAt:'快照时间',
@@ -31,12 +32,13 @@ const copy = {
     accessMissing:'Cloudflare Access verification is not configured for the panel. Contact the instance owner.',
     accessDisconnected:'The panel is disconnected. Reopen it to use your current Cloudflare Access session.',
     boundary:'Online means a recent authenticated heartbeat. Service states are local process observations, not proof of inbound Cloudflare/Tailscale or SSH connectivity.',
-    create:'Register heartbeat',retryTicket:'Check ticket',issueUncertain:'No issue receipt yet. Check ticket to recover the result of the same request.',ticketRecovered:'The original node was recovered. If you missed the one-time code, reissue the ticket from that node’s row. Node: ',label:'Node label',columns:['Node','Presence','Last received','SSH','Cloudflare','Tailscale','Actions'],
-    reissue:'Reissue',revoke:'Revoke reporting',replaceConfirm:'Reissuing disables the former reporting credential, not SSH. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
+    create:'Register heartbeat',retryTicket:'Check ticket',issueUncertain:'No issue receipt yet. Check ticket to recover the result of the same request.',ticketRecovered:'The original node was recovered. If you missed the one-time code, reissue the ticket from that node’s row. Node: ',label:'Node label',columns:['Node','Presence','Reporter version','Last received','SSH','Cloudflare','Tailscale','Actions'],
+    reissue:'Reissue',revoke:'Revoke reporting',replaceConfirm:'This ticket restores the original node and rotates the reporting credential on claim. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
+    versionUnknown:'No report', versionLast:'Version from the last heartbeat', copyUpgrade:'Copy reporter upgrade command', upgradeCopied:'Upgrade command copied. Run as root on the target node.',
     reporterProfile:'Heartbeat only', managedProfile:'Fully managed lower node', profileLabel:'Enrollment profile', managedCreate:'Issue code', managedUnavailable:'Managed bootstrap is not published', managedRoot:'Enter the domain and short code in the GhostFleet enrollment client on the target node.', managedReplace:'Reissue a managed code for the same node?', managedUpgrade:'Fully manage', managedUpgradeConfirm:'Issue a fully managed code for this existing node?', domain:'Enrollment domain', selectRequest:'Select the pairing request shown on the target',
     managedState:{ISSUED:'Awaiting claim',CONSUMED:'Claimed, awaiting verification',REVOKED:'Ticket revoked',EXPIRED:'Ticket expired',LOCKED:'Ticket locked'},
     delivery:'One-time enrollment',warning:'The code is shown only now. On lost responses or interrupted installation, reconcile this same node instead of creating another.',code:'Separate terminal code',expires:'Expires',copy:'Copy installer command',hide:'Clear delivery',
-    root:'Run this one-line command on the target Linux terminal with trusted CA certificates, curl or wget, and sha256sum already available. The command verifies the downloaded shim before execution. It requests sudo only when needed and installs only missing python3, without a system upgrade. An existing Python must be 3.10+. Enter the short code at the hidden terminal prompt. Reissue automatically uses --replace.',
+    root:'Run this one-line command on the target Linux terminal with trusted CA certificates, curl or wget, and sha256sum already available. The command verifies the downloaded shim before execution. It requests sudo only when needed and installs only missing python3, without a system upgrade. An existing Python must be 3.10+. Enter the short code at the hidden terminal prompt. Recovery tickets are bound to the original node UID.',
     footer:'A panel outage does not terminate SSH. No command receiver, job queue, or resident agent is installed.',empty:'No nodes yet.',noInstaller:'Pinned installer is not published; ticket creation is disabled.',uncertain:'Outcome uncertain. Refresh and reconcile the same node before retrying.',stale:'Refresh failed. This is an old snapshot, not current online evidence.',copied:'Installer command copied; the separate code is not in it.',online:'online',total:'nodes',read:'read only',operator:'operator',readAt:'Snapshot',
     status:{ONLINE:'Online',STALE:'Stale',OFFLINE:'Heartbeat overdue',PENDING:'Awaiting heartbeat',REVOKED:'Reporting revoked',UNREGISTERED:'Not registered',UNKNOWN:'Unknown'},
     states:{active:'Active',inactive:'Inactive',failed:'Failed',activating:'Starting',deactivating:'Stopping',reloading:'Reloading',not_found:'Not found',unknown:'Unknown'} },
@@ -165,11 +167,13 @@ async function refresh() {
   finally { if (e === epoch && access) { clearTimeout(timer); timer = setTimeout(refresh, 30000); } }
 }
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-function installCommand(ticketId, replace = false) {
+function installCommand(ticketId, restoreUid) {
+  return bootstrapCommand('--ticket ' + quote(ticketId) + (restoreUid ? ' --restore-node ' + quote(restoreUid) : ''));
+}
+function bootstrapCommand(args) {
   const bootstrap = installer?.bootstrap;
   if (!bootstrap) return null;
   const url = quote(bootstrap.url), sha = quote(bootstrap.sha256);
-  const replaceArg = replace ? ' --replace' : '';
   return [
     '(set -eu; umask 077;',
     "command -v sha256sum >/dev/null 2>&1 || { echo 'GF_BOOTSTRAP_ERROR SHA256SUM_REQUIRED' >&2; exit 1; };",
@@ -178,7 +182,7 @@ function installCommand(ticketId, replace = false) {
     'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' 0; trap \'exit 130\' HUP INT TERM;',
     `if command -v curl >/dev/null 2>&1; then status=$(curl -q -fsS --proto '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 10 --max-time 60 --max-filesize 262144 -H 'User-Agent: GhostFleet-Bootstrap/1' --cacert "$ca" -w '%{http_code}' ${url} -o "$d/join.sh") || exit 1; [ "$status" = 200 ] || { echo 'GF_BOOTSTRAP_ERROR BOOTSTRAP_HTTP_STATUS' >&2; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget --no-config -q --https-only --max-redirect=0 --timeout=30 --tries=1 --user-agent='GhostFleet-Bootstrap/1' --ca-certificate="$ca" -O "$d/join.sh" ${url}; else echo 'GF_BOOTSTRAP_ERROR CURL_OR_WGET_REQUIRED' >&2; exit 1; fi;`,
     `printf '%s  %s\\n' ${sha} "$d/join.sh" | sha256sum -c -;`,
-    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} --ticket ${quote(ticketId)}${replaceArg})`,
+    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} ${args})`,
   ].join(' ');
 }
 async function recoverTicket(ticket, requestEpoch) {
@@ -198,11 +202,12 @@ async function makeTicket(node, upgrade = false) {
       ...(node ? { node_uid: node.node_uid } : { label: $('label').value.trim() }), attempt_id: crypto.randomUUID(),
       ...(managed ? { profile: MANAGED_PROFILE, request_id: requestId } : {}),
     });
-    const request = ticketAttempt ?? { node_uid: node.node_uid };
+    const request = ticketAttempt ?? { node_uid: node.node_uid, restore: true };
     const data = await api('/v0/enrollment-tickets','POST',request);
     if (e !== epoch) return;
     const deliveredManaged = data.ticket.profile === MANAGED_PROFILE;
-    const command = deliveredManaged ? null : installCommand(data.ticket.ticket_id, Boolean(request.node_uid));
+    if (request.restore && data.ticket.node_uid !== request.node_uid) throw new Error('NODE_IDENTITY_CONFLICT');
+    const command = deliveredManaged ? null : installCommand(data.ticket.ticket_id, request.restore ? request.node_uid : null);
     if (data.short_code === null || (!deliveredManaged && !command)) {
       await recoverTicket(data.ticket, e);
       return;
@@ -257,20 +262,29 @@ function render() {
     const tr = document.createElement('tr'), label = cell(n.label), small = document.createElement('small'); small.textContent = n.node_uid; label.append(small); tr.append(label);
     const managed = n.enrollment?.profile === MANAGED_PROFILE;
     if (managed) { const profile = document.createElement('small'); profile.textContent = t('managedProfile') + ' · ' + (t('managedState')[n.enrollment.ticket_state] ?? '—'); label.append(profile); }
-    const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge); tr.append(state,cell(date(n.last_seen_at)));
+    const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge);
+    const version = cell(n.report?.reporter_version ?? t('versionUnknown'));
+    if (n.report?.reporter_version) version.title = t('versionLast');
+    tr.append(state,version,cell(date(n.last_seen_at)));
     for (const role of ['ssh','cloudflared','tailscaled']) tr.append(cell(t('states')[n.report?.services?.[role]] ?? '—'));
     const actions = cell('');
     if (access === 'operator') {
       const items = [['reissue', () => makeTicket(n), ticketAttempt || !(managed ? managedBootstrap && pairing.value : installer)],
         ['revoke', () => revoke(n), false]];
       if (!managed && managedBootstrap) items.unshift(['managedUpgrade', () => makeTicket(n, true), ticketAttempt || !pairing.value]);
+      if (installer && n.report?.reporter_version) items.push(['copyUpgrade', async () => {
+        try {
+          await navigator.clipboard.writeText(bootstrapCommand('--upgrade-node ' + quote(n.node_uid)));
+          feedback(t('upgradeCopied'));
+        } catch { feedback('CLIPBOARD_UNAVAILABLE'); }
+      }, false]);
       for (const [labelKey, handler, disabled] of items) {
         const b = document.createElement('button'); b.type='button'; b.textContent=t(labelKey); b.disabled=busy || Boolean(disabled); b.addEventListener('click', handler); actions.append(b);
       }
     }
     tr.append(actions); body.append(tr);
   }
-  if (!rows.length) { const tr=document.createElement('tr'),td=cell(t('empty')); td.colSpan=7;tr.append(td);body.append(tr); }
+  if (!rows.length) { const tr=document.createElement('tr'),td=cell(t('empty')); td.colSpan=t('columns').length;tr.append(td);body.append(tr); }
   controls();
 }
 async function connect(entered = '') {

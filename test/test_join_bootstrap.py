@@ -225,7 +225,7 @@ if(start<0||end<0)throw Error('Panel command generator not found');
 const context={installer:{bootstrap:{url:process.argv[2],sha256:process.argv[3]}},nodeOrigin:process.argv[4]};
 vm.createContext(context);
 vm.runInContext(source.slice(start,end),context);
-process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.argv[5])+', true)',context));
+process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.argv[5])+','+JSON.stringify(process.argv[5].replace('ticket-', 'node-'))+')',context));
 '''
         generated = subprocess.run([self.tools['node'], '-e', script, str(REPO / 'console/app.js'),
                                     self.origin + path, digest, self.origin, TICKET],
@@ -364,7 +364,7 @@ process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.ar
         command, path = self.generated_command()
         self.good(self.run_shell(command))
         self.assertEqual(self.server.requests, [(path, 'GhostFleet-Bootstrap/1'), (INSTALLER_PATH, 'GhostFleet-Bootstrap/1')])
-        self.assertIn('--replace', self.installer_calls()[0]['args'])
+        self.assertIn('--restore-node', self.installer_calls()[0]['args'])
         self.assertNotIn('short_code', command)
 
     def test_generated_wget_command_runs_both_pinned_stages(self):
