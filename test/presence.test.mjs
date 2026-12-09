@@ -91,6 +91,36 @@ test('lost claim response recovery reissues for SAME node and invalidates old to
   assert.notEqual(next.reporting_token, token);
   assert.equal(heartbeat(state, uid, next.reporting_token).status, 200);
 });
+test('restore rotates only on correct claim and preserves the original node and authority', () => {
+  const { state, uid, token } = enrolled();
+  const other = issue(state);
+  const node = state.nodes[uid];
+  Object.assign(node, { lifecycle: 'ACTIVE', asset_ref: 'synthetic-asset', profile: 'synthetic-role' });
+  assert.equal(heartbeat(state, uid, token).status, 200);
+  const path = '/v0/enrollment-tickets';
+  assert.equal(send(state, 'POST', path, { restore: true }).status, 400);
+  assert.equal(send(state, 'POST', path, { restore: true, node_uid: uid }, 'read_only').status, 403);
+  const previous = send(state, 'POST', path, { restore: true, node_uid: uid }).data;
+  const restore = send(state, 'POST', path, { restore: true, node_uid: uid }).data;
+  const advanced = { expected_node_uid: uid, restore: true };
+  assert.equal(claim(state, previous, advanced).status, 409);
+  assert.equal(claim(state, restore).data.error, 'TICKET_PURPOSE_CONFLICT');
+  assert.equal(claim(state, restore, { ...advanced, expected_node_uid: other.ticket.node_uid }).data.error, 'NODE_IDENTITY_CONFLICT');
+  assert.equal(claim(state, other, { ...advanced, expected_node_uid: other.ticket.node_uid }).data.error, 'TICKET_PURPOSE_CONFLICT');
+  assert.equal(heartbeat(state, uid, token).status, 200);
+  const result = claim(state, restore, advanced);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.node_uid, uid);
+  assert.equal(node.reporting.last_seen_at, null);
+  assert.equal(heartbeat(state, uid, token).status, 401);
+  assert.equal(heartbeat(state, uid, result.data.reporting_token).status, 200);
+  assert.equal(claim(state, restore, advanced).status, 409);
+  assert.equal(Object.keys(state.nodes).length, 2);
+  assert.equal(node.label, 'synthetic-linux');
+  assert.equal(node.lifecycle, 'ACTIVE');
+  assert.equal(node.asset_ref, 'synthetic-asset');
+  assert.equal(node.profile, 'synthetic-role');
+});
 test('revocation is idempotent, disables reporting only, preserves identity and other state', () => {
   const { state, uid, token } = enrolled();
   state.nodes[uid].asset_ref = 'synthetic-asset'; state.nodes[uid].lifecycle = 'ACTIVE';
