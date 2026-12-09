@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.1'
+VERSION = '1.1.2'
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -327,7 +327,15 @@ def systemctl(*args: str) -> None:
 
 def install(args) -> None:
     if os.geteuid() != 0: raise ClientError('INSTALL_REQUIRES_OWNER_ROOT_CEREMONY')
-    if sys.platform != 'linux' or not sys.stdin.isatty():
+    code_from_stdin = getattr(args, 'restore_code_stdin', False)
+    if sys.platform != 'linux':
+        raise ClientError('LINUX_REQUIRED')
+    if code_from_stdin:
+        if not args.restore_node or not args.ticket or args.replace:
+            raise ClientError('RESTORE_CODE_REQUIRES_UID_AND_TICKET')
+        if sys.stdin.isatty():
+            raise ClientError('RESTORE_CODE_REQUIRES_PRIVATE_STDIN')
+    elif not sys.stdin.isatty():
         raise ClientError('LINUX_INTERACTIVE_TERMINAL_REQUIRED')
     origin = check_origin(args.origin)
     check_owned_files()
@@ -345,15 +353,21 @@ def install(args) -> None:
     units = {role: getattr(args, role + '_unit') for role in defaults}
     units = {role: defaults[role] if unit is None else unit for role, unit in units.items()}
     if any(not UNIT.fullmatch(v) for v in units.values()): raise ClientError('INVALID_UNIT_MAP')
-    for parent, mode in [(CONFIG.parent, 0o700), (SCRIPT.parent, 0o755), (SERVICE.parent, 0o755)]:
-        safe_parent(parent, mode)
     ticket = args.ticket or input('Ticket ID: ').strip()
     if not TICKET.fullmatch(ticket): raise ClientError('INVALID_TICKET')
     if restore_uid and existing and existing.get('restore_ticket_id') == ticket:
         finish_restore({**existing, 'units': units})
         return
-    code = getpass.getpass('One-time 8-digit code: ').strip()
-    if not re.fullmatch(r'\d{8}', code, flags=re.ASCII): raise ClientError('INVALID_CODE')
+    if code_from_stdin:
+        raw_code = sys.stdin.buffer.readline(10)
+        if not re.fullmatch(rb'[0-9]{8}\n', raw_code):
+            raise ClientError('INVALID_CODE')
+        code = raw_code[:8].decode('ascii')
+    else:
+        code = getpass.getpass('One-time 8-digit code: ').strip()
+        if not re.fullmatch(r'\d{8}', code, flags=re.ASCII): raise ClientError('INVALID_CODE')
+    for parent, mode in [(CONFIG.parent, 0o700), (SCRIPT.parent, 0o755), (SERVICE.parent, 0o755)]:
+        safe_parent(parent, mode)
     claim = {'short_code': code}
     if restore_uid:
         claim.update(expected_node_uid=restore_uid, restore=True)
@@ -553,6 +567,8 @@ def main() -> int:
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--replace', action='store_true')
     mode.add_argument('--restore-node', metavar='NODE_UID')
+    p.add_argument('--restore-code-stdin', action='store_true',
+                   help='root-only recovery: read the eight-digit short code and LF from private stdin')
     for role in DEFAULT_UNITS: p.add_argument('--' + role + '-unit')
     p = commands.add_parser('upgrade')
     p.add_argument('--origin', required=True)

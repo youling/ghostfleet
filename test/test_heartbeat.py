@@ -201,7 +201,10 @@ class RepairTests(unittest.TestCase):
 
     def test_restore_resumes_after_credential_write_without_reclaiming(self):
         args = SimpleNamespace(origin=config()['origin'], restore_node=UID, ticket=RESTORE_TICKET,
-                               replace=False, ssh_unit=None, cloudflared_unit=None, tailscaled_unit=None)
+                               replace=False, restore_code_stdin=True, ssh_unit=None,
+                               cloudflared_unit=None, tailscaled_unit=None)
+        incoming = io.TextIOWrapper(io.BytesIO(b'12345678\n'))
+        self.addCleanup(incoming.close)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             path = root / 'presence.json'
@@ -210,9 +213,9 @@ class RepairTests(unittest.TestCase):
 
             with patch.object(hb, 'CONFIG', path), patch.object(hb, 'check_owned_files'), \
                  patch.object(hb.os, 'geteuid', return_value=0), \
-                 patch.object(hb.sys.stdin, 'isatty', return_value=True), \
+                 patch.object(hb.sys, 'stdin', incoming), \
                  patch.object(hb, 'safe_parent'), patch.object(hb, 'install_files', side_effect=persist), \
-                 patch.object(hb.getpass, 'getpass', return_value='12345678') as prompt, \
+                 patch.object(hb.getpass, 'getpass') as prompt, \
                  patch.object(hb, 'post_json', return_value={'node_uid': UID, 'reporting_token': TOKEN}) as claim, \
                  patch.object(hb, 'systemctl', side_effect=[hb.ClientError('INTERRUPTED'), None, None, None]) as systemctl, \
                  contextlib.redirect_stdout(io.StringIO()) as output:
@@ -223,10 +226,22 @@ class RepairTests(unittest.TestCase):
                     hb.install(SimpleNamespace(**{**vars(args), 'origin': 'https://other.example.invalid'}))
                 claim.assert_called_once_with(args.origin, '/v1/enrollment-tickets/' + RESTORE_TICKET + '/claim',
                                               {'expected_node_uid': UID, 'short_code': '12345678', 'restore': True})
-                prompt.assert_called_once()
+                prompt.assert_not_called()
                 systemctl.assert_called_with('restart', hb.SERVICE.name)
                 self.assertEqual(hb.load_config(path)['restore_ticket_id'], RESTORE_TICKET)
                 self.assertEqual(output.getvalue().strip(), 'GF_ORIGINAL_NODE_HEARTBEAT_OK ' + UID)
+
+    def test_invalid_headless_code_does_not_reach_claim(self):
+        args = SimpleNamespace(origin=config()['origin'], restore_node=UID, ticket=RESTORE_TICKET,
+                               replace=False, restore_code_stdin=True, ssh_unit=None,
+                               cloudflared_unit=None, tailscaled_unit=None)
+        with tempfile.TemporaryDirectory() as d, io.TextIOWrapper(io.BytesIO(b'012345678\n')) as incoming, \
+             patch.object(hb, 'CONFIG', Path(d) / 'presence.json'), \
+             patch.object(hb, 'check_owned_files'), patch.object(hb.os, 'geteuid', return_value=0), \
+             patch.object(hb.sys, 'stdin', incoming), patch.object(hb, 'post_json') as claim:
+            with self.assertRaisesRegex(hb.ClientError, 'INVALID_CODE'):
+                hb.install(args)
+            claim.assert_not_called()
 
 
 class NetworkTests(unittest.TestCase):

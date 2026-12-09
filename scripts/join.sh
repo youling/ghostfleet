@@ -19,7 +19,7 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: join.sh --origin https://example.invalid --ticket ticket-UUID [--replace | --restore-node node-UUID]' >&2
+  printf '%s\n' 'Usage: join.sh --origin https://example.invalid --ticket ticket-UUID [--replace | --restore-node node-UUID [--restore-code-stdin]]' >&2
   printf '%s\n' '       join.sh --origin https://example.invalid --upgrade-node node-UUID' >&2
 }
 
@@ -27,6 +27,7 @@ origin=''
 ticket=''
 replace=0
 restore_node=''
+restore_code_stdin=0
 upgrade_node=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,6 +43,9 @@ while [ "$#" -gt 0 ]; do
     --restore-node)
       [ "$#" -ge 2 ] && [ -z "$restore_node" ] && [ -n "$2" ] || { usage; fail INVALID_ARGUMENTS; }
       restore_node=$2; shift 2 ;;
+    --restore-code-stdin)
+      [ "$restore_code_stdin" -eq 0 ] || fail INVALID_ARGUMENTS
+      restore_code_stdin=1; shift ;;
     --upgrade-node)
       [ "$#" -ge 2 ] && [ -z "$upgrade_node" ] && [ -n "$2" ] || { usage; fail INVALID_ARGUMENTS; }
       upgrade_node=$2; shift 2 ;;
@@ -88,6 +92,7 @@ if [ -n "$restore_node" ]; then
   [ "$replace" -eq 0 ] || fail INVALID_ARGUMENTS
   validate_id "$restore_node" node INVALID_NODE_UID
 fi
+[ "$restore_code_stdin" -eq 0 ] || [ -n "$restore_node" ] || fail INVALID_ARGUMENTS
 case "$INSTALLER_SHA256" in
   *[!0-9a-f]*|'') fail INVALID_PINNED_INSTALLER ;;
 esac
@@ -98,7 +103,10 @@ esac
 [ "${#INSTALLER_BYTES}" -le 6 ] && [ "$INSTALLER_BYTES" -gt 0 ] && [ "$INSTALLER_BYTES" -le 262144 ] || fail INVALID_PINNED_INSTALLER
 
 [ "$(uname -s)" = Linux ] || fail LINUX_REQUIRED
-if [ -z "$upgrade_node" ]; then
+if [ "$restore_code_stdin" -eq 1 ]; then
+  [ ! -t 0 ] || fail RESTORE_CODE_REQUIRES_PRIVATE_STDIN
+  [ "$(/usr/bin/id -u)" -eq 0 ] || fail ROOT_REQUIRED_RUN_IN_ROOT_SHELL
+elif [ -z "$upgrade_node" ]; then
   [ -r /dev/tty ] && [ -t 0 ] || fail INTERACTIVE_TERMINAL_REQUIRED
 fi
 command -v sha256sum >/dev/null 2>&1 || fail SHA256SUM_REQUIRED
@@ -191,12 +199,12 @@ if [ "$needs_python" -eq 1 ]; then
   printf '%s\n' 'GhostFleet: installing missing system Python 3 only.'
   case "$package_manager" in
     apt-get)
-      DEBIAN_FRONTEND=noninteractive apt-get update -qq || fail APT_INDEX_UPDATE_FAILED
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends --no-upgrade python3 || fail APT_DEPENDENCY_INSTALL_FAILED ;;
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null || fail APT_INDEX_UPDATE_FAILED
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends --no-upgrade python3 </dev/null || fail APT_DEPENDENCY_INSTALL_FAILED ;;
     dnf)
-      dnf -y -q --setopt=install_weak_deps=False install python3 || fail DNF_DEPENDENCY_INSTALL_FAILED ;;
+      dnf -y -q --setopt=install_weak_deps=False install python3 </dev/null || fail DNF_DEPENDENCY_INSTALL_FAILED ;;
     yum)
-      yum -y -q install python3 || fail YUM_DEPENDENCY_INSTALL_FAILED ;;
+      yum -y -q install python3 </dev/null || fail YUM_DEPENDENCY_INSTALL_FAILED ;;
   esac
 else
   printf '%s\n' 'GhostFleet: Python 3.10+ already present; skipping package manager.'
@@ -207,7 +215,7 @@ python_version_ok || fail PYTHON3_VERSION_UNSUPPORTED
 
 installer_url="$origin/bootstrap/$INSTALLER_SHA256.py"
 installer_file="$tmp/installer.py"
-fetch_https "$installer_url" "$installer_file" || fail INSTALLER_DOWNLOAD_FAILED
+fetch_https "$installer_url" "$installer_file" </dev/null || fail INSTALLER_DOWNLOAD_FAILED
 actual_bytes=$(wc -c < "$installer_file" | tr -d '[:space:]')
 [ "$actual_bytes" = "$INSTALLER_BYTES" ] || fail INSTALLER_SIZE_MISMATCH
 actual_sha=$(sha256sum "$installer_file" | awk '{print $1}')
@@ -222,4 +230,5 @@ printf '%s\n' 'GhostFleet: verified installer; entering one-time enrollment.'
 set -- "$PYTHON3" -I "$installer_file" install --origin "$origin" --ticket "$ticket"
 [ "$replace" -eq 0 ] || set -- "$@" --replace
 [ -z "$restore_node" ] || set -- "$@" --restore-node "$restore_node"
+[ "$restore_code_stdin" -eq 0 ] || set -- "$@" --restore-code-stdin
 "$@"

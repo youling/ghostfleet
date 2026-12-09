@@ -384,6 +384,15 @@ process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.ar
                                     node_uid, '--sha256', DIGEST])
         self.assertFalse(self.calls('apt-get', 'dnf', 'yum'))
 
+    def test_headless_restore_only_with_existing_uid_and_private_stdin(self):
+        node_uid = TICKET.replace('ticket-', 'node-')
+        self.bad(self.run_shell(tty=False, extra=['--restore-code-stdin']), 'INVALID_ARGUMENTS')
+        args = ['--restore-node', node_uid, '--restore-code-stdin']
+        self.bad(self.run_shell(extra=args), 'RESTORE_CODE_REQUIRES_PRIVATE_STDIN')
+        self.assertEqual(self.server.requests, [])
+        self.good(self.run_shell(tty=False, extra=args))
+        self.assertEqual(self.installer_calls()[0]['args'][-3:], args)
+
     def test_generated_wget_command_runs_both_pinned_stages(self):
         self.use_wget()
         command, path = self.generated_command()

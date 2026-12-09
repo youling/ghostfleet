@@ -138,6 +138,8 @@ node scripts/check-presence-release.mjs \
 
 如果凭据已经落盘，同一条恢复命令会续跑本地安装，不再次请求短码或领取。领取结果不明且本地没有保存该次凭据时，从原节点签发新恢复票据，勿新建节点。旧 API 的普通重发和 `--replace` 保留原行为。恢复票据只影响心跳。
 
+无人值守恢复由已授权的操作端签发原 UID 票据，并通过已核验的目标 root 通道启动固定摘要的引导脚本。在 `--restore-node` 与 `--ticket` 之外增加 `--restore-code-stdin`，由操作端把八位短码和一个换行送入独立标准输入流。短码不进入命令、环境变量、TTY、日志或常驻文件。恢复续跑可复用已落盘票据并以空标准输入执行。不带该选项时保留隐藏提示。
+
 已纳管且上报凭据有效的 Linux 节点可以在面板复制“升级命令”。在可信的 root 执行环境运行，参数包含 `--upgrade-node <原 UID>`。它校验安装摘要、本机 UID 与现役 origin，以及旧安装清单、服务单元和 timer。正常升级只替换上报器与清单。新版本启动失败时恢复旧文件。若主机中断，可重跑同一个已核验制品，先恢复未完成事务再试。同摘要复跑只触发寻常心跳，无文件变更。先选一台节点读回新心跳和实际摘要，再分批执行。面板“上报器版本”来自该节点最近一次心跳，旁边的心跳状态和接收时间表明读数是否新鲜。
 
 重装现场还要分别用现有实例入口恢复并验收原生服务：
@@ -181,6 +183,8 @@ Exit `0` proves only that both **installer and bootstrap SHA-256 pins** match th
 4. After `GF_ORIGINAL_NODE_HEARTBEAT_OK`, independently verify a fresh Panel receipt under the original UID and subsequent automatic heartbeats.
 
 Once the credential has persisted, rerun the same command to resume locally without a new prompt or claim. If no credential from that attempt was saved and the claim outcome is uncertain, issue a new recovery ticket for the original UID. Legacy API reissue and `--replace` keep their original behavior. Recovery tickets have reporting authority only.
+
+For unattended recovery, have the authorized operator issue the original UID ticket and run the pinned bootstrap through a verified root channel. Use `--restore-code-stdin` with `--restore-node` and `--ticket`. Deliver the eight-digit code and one LF through private stdin. Keep the code out of arguments, environment variables, terminals, logs and persistent files. The same command can resume from a saved ticket with empty stdin. Interactive recovery still uses the hidden prompt.
 
 For an already enrolled Linux node with working reporting credentials, use the Console's **Copy upgrade command** and run it as root. The pinned command checks the existing node UID, reporting origin, install manifest and active timer. This upgrade replaces the reporter and its manifest, retaining credentials and units. If the new service run fails it restores the previous files. Retry the same pinned version after an interruption to reconcile a pending upgrade. Reapplying the same digest sends a fresh heartbeat without rewriting files. Verify a canary's new heartbeat and installed digest before widening the rollout. **Reporter version** shows the last heartbeat's version alongside its age and presence state.
 
