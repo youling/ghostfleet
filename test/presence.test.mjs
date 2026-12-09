@@ -75,6 +75,19 @@ test('identity conflict is rejected before ticket consumption', () => {
   assert.equal(claim(state, d, { expected_node_uid: wrong }).status, 409);
   assert.equal(claim(state, d, { expected_node_uid: d.ticket.node_uid }).status, 200);
 });
+test('restoring a reporter-only node keeps the prior token until a same-UID claim', () => {
+  const { state, uid, token } = enrolled();
+  const issued = send(state, 'POST', '/v0/enrollment-tickets', { node_uid: uid, restore: true });
+  assert.equal(issued.status, 201);
+  assert.equal(heartbeat(state, uid, token).status, 200);
+  assert.equal(claim(state, issued.data, { expected_node_uid: uid }).data.error, 'TICKET_PURPOSE_CONFLICT');
+  const restored = claim(state, issued.data, { expected_node_uid: uid, restore: true });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.node_uid, uid);
+  assert.equal(heartbeat(state, uid, token).status, 401);
+  assert.equal(heartbeat(state, uid, restored.data.reporting_token).status, 200);
+  assert.equal(Object.keys(state.nodes).length, 1);
+});
 test('identity values must be strings, not coercible arrays or objects', () => {
   const { state, delivery, uid } = enrolled();
   assert.equal(send(state, 'POST', '/v0/enrollment-tickets', { node_uid: [uid] }).status, 400);

@@ -76,6 +76,20 @@ test('an existing Access session opens the fleet and polls without Authorization
   assert.equal(panel.reloadCount(), 1);
 });
 
+test('protected Console shows the reported version and missing-report state separately', async () => {
+  const panel = openPanel(path => path === '/v0/access' ? accessSession() : Response.json({
+    ok: true, received_at: null, nodes: [
+      { node_uid: 'node-test', label: 'Online node', presence: 'ONLINE', report: { reporter_version: '1.1.1' } },
+      { node_uid: 'node-other', label: 'Pending node', presence: 'PENDING' },
+    ],
+  }));
+  await settled();
+  assert.deepEqual(panel.get('nodes').children.map(row => row.children[2].textContent), ['1.1.1', '未收到上报']);
+  const buttons = panel.get('nodes').children.map(row => row.children.at(-1).children.map(button => button.textContent));
+  assert.ok(buttons[0].includes('复制上报器升级命令'));
+  assert.ok(!buttons[1].includes('复制上报器升级命令'));
+});
+
 test('Access setup, denial, and edge session errors never show an application token form', async () => {
   for (const [response, message, canReopen] of [
     [deny('ACCESS_SESSION_REQUIRED', 401), /会话不可用/, true],
