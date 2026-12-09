@@ -1,0 +1,25 @@
+# Copy privately and replace names, accounts and paths using instance records.
+# Pin both HostKeyAlias values in the dedicated known_hosts file before dialing.
+Host fleet-recovery-relay
+    HostName recovery-relay.example.invalid
+    User fleet-relay
+    HostKeyAlias fleet-recovery-relay
+    IdentityFile ~/.ssh/ghostfleet-recovery-relay
+    IdentitiesOnly yes
+    BatchMode yes
+
+Host fleet-recovery-node
+    HostName reinstall-node.example.invalid
+    User recovery-operator
+    ProxyJump fleet-recovery-relay
+    HostKeyAlias fleet-recovery-node
+    PreferredAuthentications publickey,keyboard-interactive,password
+
+Host fleet-recovery-relay fleet-recovery-node
+    UserKnownHostsFile ~/.ssh/ghostfleet-recovery-known-hosts
+    GlobalKnownHostsFile none
+    StrictHostKeyChecking yes
+    UpdateHostKeys no
+    ForwardAgent no
+    ControlMaster no
+    ControlPath none

@@ -6,9 +6,9 @@ const copy = {
     missing:'控制面尚未初始化，请实例所有者通过原生部署流程设置应用访问令牌。', required:'请输入实例所有者提供的访问令牌。', unknown:'尚不能确认控制面状态，请检查部署或登录入口。',
     boundary:'“在线”仅表示最近收到本节点心跳；服务栏是本机进程观测，不代表 Cloudflare/Tailscale 入口或 SSH 登录已通过。',
     create:'首次纳管', label:'节点名称', columns:['节点','心跳状态','最后收到','SSH','Cloudflare','Tailscale','操作'],
-    reissue:'重发票据', revoke:'撤销上报', replaceConfirm:'重发将使该节点旧心跳凭据失效，但不改变 SSH。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
+    reissue:'恢复原节点', revoke:'撤销上报', replaceConfirm:'此票据只绑定选中的节点。认领成功后会换发心跳凭据。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
     delivery:'一次性纳管材料', warning:'短码只在本次显示。响应丢失或安装中断时，先检查同一节点，不要重复创建节点。',
-    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在目标 Linux 终端运行这一行命令。须已有可信 CA、curl 或 wget 和 sha256sum；命令先校验下载脚本，非 root 时请求 sudo，仅在缺少 Python 时安装 python3，不做系统升级。已有 Python 需为 3.10+。短码仍在终端隐藏提示中输入。已有节点重发自动使用 --replace。',
+    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在已核验身份的 Linux 终端运行命令。需要可信 CA、curl 或 wget 和 sha256sum。命令先校验脚本，非 root 时请求 sudo。只有 su 的系统请先执行 su -。仅在缺少 Python 时安装 python3，已有 Python 需为 3.10+。短码在终端隐藏输入。恢复原节点会绑定原 UID，只恢复心跳。',
     footer:'面板中断不会切断现有 SSH。节点端没有命令接收器、任务队列或常驻 Agent。',
     empty:'尚无节点。', noInstaller:'安装材料未发布，暂不能生成纳管票据。', uncertain:'操作结果不确定：先刷新列表并核对同一节点，不要盲目重试。',
     stale:'刷新失败，当前显示是旧快照，不代表实时在线状态。', copied:'安装命令已复制；独立短码不在命令中。', online:'在线', total:'节点', read:'仅查看', operator:'操作员', readAt:'快照时间',
@@ -19,9 +19,9 @@ const copy = {
     missing:'Application authentication is not initialized. The deployment owner must configure it through the native deployment flow.', required:'Enter the access token supplied by the instance owner.', unknown:'Backend status is unknown. Check the deployment or login entry.',
     boundary:'Online means a recent authenticated heartbeat. Service states are local process observations, not proof of inbound Cloudflare/Tailscale or SSH connectivity.',
     create:'Enroll node',label:'Node label',columns:['Node','Presence','Last received','SSH','Cloudflare','Tailscale','Actions'],
-    reissue:'Reissue',revoke:'Revoke reporting',replaceConfirm:'Reissuing disables the former reporting credential, not SSH. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
+    reissue:'Restore original node',revoke:'Revoke reporting',replaceConfirm:'This ticket is bound to the selected node and rotates its reporting credential on claim. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
     delivery:'One-time enrollment',warning:'The code is shown only now. On lost responses or interrupted installation, reconcile this same node instead of creating another.',code:'Separate terminal code',expires:'Expires',copy:'Copy installer command',hide:'Clear delivery',
-    root:'Run this one-line command on the target Linux terminal with trusted CA certificates, curl or wget, and sha256sum already available. The command verifies the downloaded shim before execution. It requests sudo only when needed and installs only missing python3, without a system upgrade. An existing Python must be 3.10+. Enter the short code at the hidden terminal prompt. Reissue automatically uses --replace.',
+    root:'Run the command on the verified Linux host with trusted CA certificates, curl or wget, and sha256sum available. It verifies the downloaded script and requests sudo if needed. On hosts with only su, run su - first. It installs python3 only if absent and requires Python 3.10+. Enter the short code at the hidden terminal prompt. Restore binds the original UID and restores heartbeat reporting.',
     footer:'A panel outage does not terminate SSH. No command receiver, job queue, or resident agent is installed.',empty:'No nodes yet.',noInstaller:'Pinned installer is not published; ticket creation is disabled.',uncertain:'Outcome uncertain. Refresh and reconcile the same node before retrying.',stale:'Refresh failed. This is an old snapshot, not current online evidence.',copied:'Installer command copied; the separate code is not in it.',online:'online',total:'nodes',read:'read only',operator:'operator',readAt:'Snapshot',
     status:{ONLINE:'Online',STALE:'Stale',OFFLINE:'Heartbeat overdue',PENDING:'Awaiting heartbeat',REVOKED:'Reporting revoked',UNREGISTERED:'Not registered',UNKNOWN:'Unknown'},
     states:{active:'Active',inactive:'Inactive',failed:'Failed',activating:'Starting',deactivating:'Stopping',reloading:'Reloading',not_found:'Not found',unknown:'Unknown'} },
@@ -66,10 +66,10 @@ async function refresh() {
   finally { if (e === epoch && token) { clearTimeout(timer); timer = setTimeout(refresh, 30000); } }
 }
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-function installCommand(ticket, replace = false) {
+function installCommand(ticket, restoreUid) {
   const bootstrap = installer.bootstrap;
   const url = quote(bootstrap.url), sha = quote(bootstrap.sha256);
-  const replaceArg = replace ? ' --replace' : '';
+  const restoreArg = restoreUid ? ' --restore-node ' + quote(restoreUid) : '';
   return [
     '(set -eu; umask 077;',
     "command -v sha256sum >/dev/null 2>&1 || { echo 'GF_BOOTSTRAP_ERROR SHA256SUM_REQUIRED' >&2; exit 1; };",
@@ -78,7 +78,7 @@ function installCommand(ticket, replace = false) {
     'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' 0; trap \'exit 130\' HUP INT TERM;',
     `if command -v curl >/dev/null 2>&1; then status=$(curl -q -fsS --proto '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 10 --max-time 60 --max-filesize 262144 -H 'User-Agent: GhostFleet-Bootstrap/1' --cacert "$ca" -w '%{http_code}' ${url} -o "$d/join.sh") || exit 1; [ "$status" = 200 ] || { echo 'GF_BOOTSTRAP_ERROR BOOTSTRAP_HTTP_STATUS' >&2; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget --no-config -q --https-only --max-redirect=0 --timeout=30 --tries=1 --user-agent='GhostFleet-Bootstrap/1' --ca-certificate="$ca" -O "$d/join.sh" ${url}; else echo 'GF_BOOTSTRAP_ERROR CURL_OR_WGET_REQUIRED' >&2; exit 1; fi;`,
     `printf '%s  %s\\n' ${sha} "$d/join.sh" | sha256sum -c -;`,
-    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} --ticket ${quote(ticket)}${replaceArg})`,
+    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} --ticket ${quote(ticket)}${restoreArg})`,
   ].join(' ');
 }
 async function makeTicket(node) {
@@ -86,10 +86,11 @@ async function makeTicket(node) {
   if (node && !confirm(t('replaceConfirm'))) return;
   const e = epoch; busy = true; controls(); clearDelivery();
   try {
-    const data = await api('/v0/enrollment-tickets','POST',node ? {node_uid:node.node_uid} : {label:$('label').value.trim()});
+    const data = await api('/v0/enrollment-tickets','POST',node ? {node_uid:node.node_uid, restore:true} : {label:$('label').value.trim()});
     if (e !== epoch) return;
+    if (node && data.ticket.node_uid !== node.node_uid) throw new Error('NODE_IDENTITY_CONFLICT');
     text('delivery-node',data.ticket.node_uid); text('short-code',data.short_code); text('expires',date(data.ticket.expires_at));
-    text('command',installCommand(data.ticket.ticket_id, Boolean(node))); $('delivery').hidden = false; $('label').value = ''; await refresh();
+    text('command',installCommand(data.ticket.ticket_id, node?.node_uid)); $('delivery').hidden = false; $('label').value = ''; await refresh();
   } catch (error) { if (e === epoch) feedback(t('uncertain') + ' ' + error.message); }
   finally { if (e === epoch) { busy = false; controls(); render(); } }
 }

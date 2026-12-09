@@ -20,6 +20,7 @@ hb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hb)
 UID = 'node-' + '11111111-1111-4111-8111-111111111111'
 TOKEN = 'gf_hb_' + 'a' * 43
+RESTORE_TICKET = 'ticket-11111111-1111-4111-8111-111111111111'
 
 def config(origin='https://node.example.invalid'):
     return {'origin': origin, 'node_uid': UID, 'reporting_token': TOKEN, 'units': dict(hb.DEFAULT_UNITS)}
@@ -93,6 +94,18 @@ class ClientTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d); (root / 'etc').symlink_to(root / 'elsewhere')
             with self.assertRaises(hb.ClientError): hb.install_files(config(), SOURCE.read_bytes(), root)
+    def test_strict_bootstrap_umask_keeps_new_program_directory_traversable(self):
+        with tempfile.TemporaryDirectory() as d:
+            private = Path(d) / 'private'
+            program = Path(d) / 'libexec'
+            previous = os.umask(0o077)
+            try:
+                hb.safe_parent(private, 0o700)
+                hb.safe_parent(program)
+            finally:
+                os.umask(previous)
+            self.assertEqual(stat.S_IMODE(program.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
     def test_dangling_config_symlink_refused_before_claim(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'presence.json'; p.symlink_to(Path(d) / 'absent')
@@ -140,6 +153,35 @@ class RepairTests(unittest.TestCase):
                 ('start', hb.SERVICE.name),
             ])
             self.assertEqual(output.getvalue().strip(), 'GF_REPAIRED; NO_NEW_TICKET_OR_NODE')
+
+    def test_restore_resumes_after_credential_write_without_reclaiming(self):
+        args = SimpleNamespace(origin=config()['origin'], restore_node=UID, ticket=RESTORE_TICKET,
+                               replace=False, ssh_unit=None, cloudflared_unit=None, tailscaled_unit=None)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / 'presence.json'
+            def persist(saved, _source):
+                hb.atomic_write(path, json.dumps(saved).encode(), 0o600)
+
+            with patch.object(hb, 'CONFIG', path), patch.object(hb, 'check_owned_files'), \
+                 patch.object(hb.os, 'geteuid', return_value=0), \
+                 patch.object(hb.sys.stdin, 'isatty', return_value=True), \
+                 patch.object(hb, 'safe_parent'), patch.object(hb, 'install_files', side_effect=persist), \
+                 patch.object(hb.getpass, 'getpass', return_value='12345678') as prompt, \
+                 patch.object(hb, 'post_json', return_value={'node_uid': UID, 'reporting_token': TOKEN}) as claim, \
+                 patch.object(hb, 'systemctl', side_effect=[hb.ClientError('INTERRUPTED'), None, None, None]) as systemctl, \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(hb.ClientError, 'INTERRUPTED'):
+                    hb.install(args)
+                hb.install(args)
+                with self.assertRaisesRegex(hb.ClientError, 'NODE_IDENTITY_CONFLICT'):
+                    hb.install(SimpleNamespace(**{**vars(args), 'origin': 'https://other.example.invalid'}))
+                claim.assert_called_once_with(args.origin, '/v1/enrollment-tickets/' + RESTORE_TICKET + '/claim',
+                                              {'expected_node_uid': UID, 'short_code': '12345678', 'restore': True})
+                prompt.assert_called_once()
+                systemctl.assert_called_with('restart', hb.SERVICE.name)
+                self.assertEqual(hb.load_config(path)['restore_ticket_id'], RESTORE_TICKET)
+                self.assertEqual(output.getvalue().strip(), 'GF_ORIGINAL_NODE_HEARTBEAT_OK ' + UID)
 
 
 class NetworkTests(unittest.TestCase):

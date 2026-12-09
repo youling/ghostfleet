@@ -147,6 +147,25 @@ def main():
             assert n['presence'] == 'ONLINE' and n['lifecycle'] == 'PROVISIONAL'
             assert n['report']['services']['cloudflared'] == 'not_found'
             check('actual_Python_reporter_HTTP_and_truthful_missing_unit')
+            status, recovery = api('/v0/enrollment-tickets', {'node_uid': uid, 'restore': True})
+            assert status == 201 and recovery['ticket']['node_uid'] == uid
+            restore_path = '/v1/enrollment-tickets/' + recovery['ticket']['ticket_id'] + '/claim'
+            restore_body = {'short_code': recovery['short_code'], 'restore': True,
+                            'expected_node_uid': 'node-' + str(uuid.uuid4())}
+            assert api(restore_path, restore_body, token='')[0] == 409
+            assert_reporter_ok(subprocess.run(command, capture_output=True, text=True, timeout=35))
+            restore_body['expected_node_uid'] = uid
+            status, restored = api(restore_path, restore_body, token='')
+            assert status == 200 and restored['node_uid'] == uid
+            assert current(uid)['last_seen_at'] is None
+            assert subprocess.run(command, capture_output=True, timeout=35).returncode == 1
+            saved = json.loads(credential.read_text())
+            saved.update(reporting_token=restored['reporting_token'], restore_ticket_id=recovery['ticket']['ticket_id'])
+            credential.write_text(json.dumps(saved))
+            assert_reporter_ok(subprocess.run(command, capture_output=True, text=True, timeout=35))
+            status, view = api('/v0/nodes', token=reader)
+            assert status == 200 and [node['node_uid'] for node in view['nodes']] == [uid]
+            check('real_DO_and_reporter_restore_same_node_without_duplicate')
             stop(); start()
             assert current(uid)['presence'] == 'ONLINE'
             assert_reporter_ok(subprocess.run(command, capture_output=True, text=True, timeout=35))

@@ -125,8 +125,13 @@ def post_json(origin: str, path: str, body: dict, token: str | None = None,
         raise ClientError('INVALID_RESPONSE') from None
 
 def validate_config(config: dict, allow_loopback: bool = False) -> dict:
-    if not isinstance(config, dict) or set(config) != {'origin', 'node_uid', 'reporting_token', 'units'}:
+    required = {'origin', 'node_uid', 'reporting_token', 'units'}
+    if not isinstance(config, dict) or not required <= config.keys() <= required | {'restore_ticket_id'}:
         raise ClientError('INVALID_CONFIG')
+    if 'restore_ticket_id' in config:
+        ticket = config['restore_ticket_id']
+        if not isinstance(ticket, str) or not TICKET.fullmatch(ticket):
+            raise ClientError('INVALID_TICKET')
     check_origin(config['origin'], allow_loopback)
     if not isinstance(config['node_uid'], str) or not UID.fullmatch(config['node_uid']): raise ClientError('INVALID_NODE_UID')
     if not isinstance(config['reporting_token'], str) or not TOKEN.fullmatch(config['reporting_token']): raise ClientError('INVALID_REPORTING_TOKEN')
@@ -268,6 +273,11 @@ def atomic_write(path: Path, data: bytes, mode: int) -> None:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data); stream.flush(); os.fsync(stream.fileno())
         os.replace(tmp, path)
+        directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
@@ -275,7 +285,15 @@ def safe_parent(path: Path, mode: int = 0o755) -> None:
     # Root effects use only fixed paths, never pathnames returned by the server.
     for parent in [path, *path.parents]:
         if parent.is_symlink(): raise ClientError('PARENT_SYMLINK_REFUSED')
-    path.mkdir(parents=True, exist_ok=True, mode=mode)
+    try:
+        path.mkdir(parents=True, mode=mode)
+    except FileExistsError:
+        if not path.is_dir():
+            raise ClientError('INSTALL_PARENT_NOT_DIRECTORY') from None
+    else:
+        # The bootstrap's restrictive umask must not hide a newly created
+        # program directory from the systemd DynamicUser reporter.
+        path.chmod(mode)
     if path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o022:
         raise ClientError('UNSAFE_PARENT_OWNER_OR_MODE')
 
@@ -310,30 +328,57 @@ def install(args) -> None:
     check_owned_files()
     if CONFIG.is_symlink() or MANIFEST.is_symlink(): raise ClientError('TARGET_SYMLINK_REFUSED')
     existing = load_config(CONFIG) if CONFIG.exists() else None
-    if existing and not args.replace: raise ClientError('ALREADY_INSTALLED_USE_REPAIR_OR_EXPLICIT_REPLACE')
-    units = {'ssh': args.ssh_unit, 'cloudflared': args.cloudflared_unit, 'tailscaled': args.tailscaled_unit}
+    restore_uid = args.restore_node
+    if restore_uid is not None:
+        if not UID.fullmatch(restore_uid): raise ClientError('INVALID_NODE_UID')
+        if existing and (existing['node_uid'] != restore_uid or existing['origin'] != origin):
+            raise ClientError('NODE_IDENTITY_CONFLICT')
+        if not args.ticket: raise ClientError('RESTORE_TICKET_REQUIRED')
+    elif existing and not args.replace:
+        raise ClientError('ALREADY_INSTALLED_USE_REPAIR_OR_EXPLICIT_REPLACE')
+    defaults = existing['units'] if restore_uid and existing else DEFAULT_UNITS
+    units = {role: getattr(args, role + '_unit') for role in defaults}
+    units = {role: defaults[role] if unit is None else unit for role, unit in units.items()}
     if any(not UNIT.fullmatch(v) for v in units.values()): raise ClientError('INVALID_UNIT_MAP')
     for parent, mode in [(CONFIG.parent, 0o700), (SCRIPT.parent, 0o755), (SERVICE.parent, 0o755)]:
         safe_parent(parent, mode)
     ticket = args.ticket or input('Ticket ID: ').strip()
     if not TICKET.fullmatch(ticket): raise ClientError('INVALID_TICKET')
+    if restore_uid and existing and existing.get('restore_ticket_id') == ticket:
+        finish_install({**existing, 'units': units}, restore=True)
+        return
     code = getpass.getpass('One-time 8-digit code: ').strip()
     if not re.fullmatch(r'\d{8}', code, flags=re.ASCII): raise ClientError('INVALID_CODE')
     claim = {'short_code': code}
-    if existing: claim['expected_node_uid'] = existing['node_uid']
+    if restore_uid:
+        claim.update(expected_node_uid=restore_uid, restore=True)
+    elif existing:
+        claim['expected_node_uid'] = existing['node_uid']
     try: received = post_json(origin, '/v1/enrollment-tickets/' + ticket + '/claim', claim)
     except ClientError as error:
         # Network outcome can be ambiguous. Never automatically claim again.
         raise ClientError(str(error) + '; CLAIM_NOT_RETRIED_REISSUE_SAME_NODE_IF_NEEDED') from None
     config = validate_config({'origin': origin, 'node_uid': received.get('node_uid'),
                               'reporting_token': received.get('reporting_token'), 'units': units})
-    if existing and config['node_uid'] != existing['node_uid']: raise ClientError('NODE_IDENTITY_CONFLICT')
-    if existing: systemctl('stop', TIMER.name, SERVICE.name)
+    expected_uid = restore_uid or (existing and existing['node_uid'])
+    if expected_uid and config['node_uid'] != expected_uid:
+        raise ClientError('NODE_IDENTITY_CONFLICT')
+    if restore_uid:
+        config['restore_ticket_id'] = ticket
+    elif existing:
+        systemctl('stop', TIMER.name, SERVICE.name)
+    finish_install(config, restore=bool(restore_uid))
+
+
+def finish_install(config: dict, *, restore: bool) -> None:
     install_files(config, Path(__file__).read_bytes())
     systemctl('daemon-reload')
     systemctl('enable', '--now', TIMER.name)
-    systemctl('start', SERVICE.name)
-    print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
+    systemctl('restart' if restore else 'start', SERVICE.name)
+    if restore:
+        print('GF_ORIGINAL_NODE_HEARTBEAT_OK ' + config['node_uid'])
+    else:
+        print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
 
 def repair() -> None:
     if os.geteuid() != 0: raise ClientError('REPAIR_REQUIRES_ROOT')
@@ -359,6 +404,24 @@ def remove() -> None:
     systemctl('daemon-reload')
     print('GF_REMOVED; REVOKE_REPORTING_IN_PANEL_SEPARATELY; SSH_UNCHANGED')
 
+def mutate(args) -> None:
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ClientError('LINUX_ROOT_REQUIRED')
+    import fcntl
+
+    lock_dir = Path('/run/ghostfleet-presence')
+    safe_parent(lock_dir, 0o700)
+    fd = os.open(lock_dir / 'maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ClientError('LOCAL_MAINTENANCE_IN_PROGRESS') from None
+        if args.action == 'install': install(args)
+        elif args.action == 'repair': repair()
+        else: remove()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -368,17 +431,18 @@ def main() -> int:
     p.add_argument('--allow-loopback-http', action='store_true', help='isolated local tests only; never permits public HTTP')
     commands.add_parser('probe')
     p = commands.add_parser('install')
-    p.add_argument('--origin', required=True); p.add_argument('--ticket'); p.add_argument('--replace', action='store_true')
-    for role, unit in DEFAULT_UNITS.items(): p.add_argument('--' + role + '-unit', default=unit)
+    p.add_argument('--origin', required=True); p.add_argument('--ticket')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--replace', action='store_true')
+    mode.add_argument('--restore-node', metavar='NODE_UID')
+    for role in DEFAULT_UNITS: p.add_argument('--' + role + '-unit')
     commands.add_parser('repair'); commands.add_parser('remove')
     args = parser.parse_args()
     try:
         if args.action == 'report':
             report(load_config(args.config, args.allow_loopback_http), args.allow_loopback_http, args.service_state_file)
         elif args.action == 'probe': probe()
-        elif args.action == 'install': install(args)
-        elif args.action == 'repair': repair()
-        else: remove()
+        else: mutate(args)
         return 0
     except ClientError as error:
         print('GF_ERROR ' + str(error), file=sys.stderr); return 1
