@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -350,7 +350,7 @@ def install(args) -> None:
     ticket = args.ticket or input('Ticket ID: ').strip()
     if not TICKET.fullmatch(ticket): raise ClientError('INVALID_TICKET')
     if restore_uid and existing and existing.get('restore_ticket_id') == ticket:
-        finish_install({**existing, 'units': units}, restore=True)
+        finish_restore({**existing, 'units': units})
         return
     code = getpass.getpass('One-time 8-digit code: ').strip()
     if not re.fullmatch(r'\d{8}', code, flags=re.ASCII): raise ClientError('INVALID_CODE')
@@ -370,20 +370,32 @@ def install(args) -> None:
         raise ClientError('NODE_IDENTITY_CONFLICT')
     if restore_uid:
         config['restore_ticket_id'] = ticket
-    elif existing:
+        finish_restore(config)
+    else:
+        install_claimed_reporter(config, Path(__file__).read_bytes(), existing)
+        print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
+
+
+def install_claimed_reporter(config: dict, source: bytes, existing: dict | None = None) -> None:
+    """Install the already-claimed reporter from the managed bootstrap."""
+    if existing and existing['node_uid'] != config['node_uid']:
+        raise ClientError('NODE_IDENTITY_CONFLICT')
+    if existing:
         systemctl('stop', TIMER.name, SERVICE.name)
-    finish_install(config, restore=bool(restore_uid))
+    install_files(config, source)
+    activate_reporter('start')
 
 
-def finish_install(config: dict, *, restore: bool) -> None:
-    install_files(config, Path(__file__).read_bytes())
+def activate_reporter(action: str) -> None:
     systemctl('daemon-reload')
     systemctl('enable', '--now', TIMER.name)
-    systemctl('restart' if restore else 'start', SERVICE.name)
-    if restore:
-        print('GF_ORIGINAL_NODE_HEARTBEAT_OK ' + config['node_uid'])
-    else:
-        print('GF_INSTALLED; SSH_AND_PROVIDER_CONFIG_UNCHANGED')
+    systemctl(action, SERVICE.name)
+
+
+def finish_restore(config: dict) -> None:
+    install_files(config, Path(__file__).read_bytes())
+    activate_reporter('restart')
+    print('GF_ORIGINAL_NODE_HEARTBEAT_OK ' + config['node_uid'])
 
 def repair() -> None:
     if os.geteuid() != 0: raise ClientError('REPAIR_REQUIRES_ROOT')

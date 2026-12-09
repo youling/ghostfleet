@@ -128,7 +128,7 @@ class ClientTests(unittest.TestCase):
 class UpgradeTests(unittest.TestCase):
     def test_upgrade_rolls_back_and_repeats_without_touching_credentials_or_units(self):
         source = SOURCE.read_bytes()
-        old_source = source.replace(b"VERSION = '1.1.0'", b"VERSION = '1'")
+        old_source = source.replace(("VERSION = '" + hb.VERSION + "'").encode(), b"VERSION = '1'")
         args = SimpleNamespace(origin=config()['origin'], expected_node_uid=UID,
                                sha256=hb.hashlib.sha256(source).hexdigest())
         with tempfile.TemporaryDirectory() as d:
