@@ -184,7 +184,8 @@ raise SystemExit('Unexpected mock command: ' + name)
 
     def run_shell(self, command=None, *, tty=True, ticket=TICKET, extra=()):
         argv = ['/bin/sh', '-c', command] if command is not None else [
-            '/bin/sh', str(self.shim), '--origin', self.origin, '--ticket', ticket, *extra]
+            '/bin/sh', str(self.shim), '--origin', self.origin,
+            *(['--ticket', ticket] if ticket else []), *extra]
         if tty:
             master, slave = pty.openpty()
             try:
@@ -374,6 +375,14 @@ process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.ar
         self.bad(self.run_shell(extra=['--restore-node', TICKET.replace('ticket-', 'node-'), '--replace']),
                  'INVALID_ARGUMENTS')
         self.assertEqual(self.server.requests, [])
+
+    def test_pinned_upgrade_needs_no_ticket_or_tty(self):
+        node_uid = TICKET.replace('ticket-', 'node-')
+        self.good(self.run_shell(tty=False, ticket=None, extra=['--upgrade-node', node_uid]))
+        call = self.installer_calls()[0]['args']
+        self.assertEqual(call[2:], ['upgrade', '--origin', self.origin, '--expected-node-uid',
+                                    node_uid, '--sha256', DIGEST])
+        self.assertFalse(self.calls('apt-get', 'dnf', 'yum'))
 
     def test_generated_wget_command_runs_both_pinned_stages(self):
         self.use_wget()

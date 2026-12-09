@@ -5,7 +5,8 @@ const copy = {
     credential:'这里只接受 GhostFleet Operator / Read 访问令牌，不是 Cloudflare 或 SSH 凭据。令牌仅留在页面内存。',
     missing:'控制面尚未初始化，请实例所有者通过原生部署流程设置应用访问令牌。', required:'请输入实例所有者提供的访问令牌。', unknown:'尚不能确认控制面状态，请检查部署或登录入口。',
     boundary:'“在线”仅表示最近收到本节点心跳；服务栏是本机进程观测，不代表 Cloudflare/Tailscale 入口或 SSH 登录已通过。',
-    create:'首次纳管', label:'节点名称', columns:['节点','心跳状态','最后收到','SSH','Cloudflare','Tailscale','操作'],
+    create:'首次纳管', label:'节点名称', columns:['节点','心跳状态','上报器版本','最后收到','SSH','Cloudflare','Tailscale','操作'],
+    versionUnknown:'未收到上报', versionLast:'最近一次心跳中的版本', copyUpgrade:'复制升级命令', upgradeCopied:'升级命令已复制。在目标节点的 root 终端执行。',
     reissue:'恢复原节点', revoke:'撤销上报', replaceConfirm:'此票据只绑定选中的节点。认领成功后会换发心跳凭据。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
     delivery:'一次性纳管材料', warning:'短码只在本次显示。响应丢失或安装中断时，先检查同一节点，不要重复创建节点。',
     code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在已核验身份的 Linux 终端运行命令。需要可信 CA、curl 或 wget 和 sha256sum。命令先校验脚本，非 root 时请求 sudo。只有 su 的系统请先执行 su -。仅在缺少 Python 时安装 python3，已有 Python 需为 3.10+。短码在终端隐藏输入。恢复原节点会绑定原 UID，只恢复心跳。',
@@ -18,7 +19,8 @@ const copy = {
     credential:'Use a GhostFleet Operator / Read token, not a Cloudflare or SSH credential. It stays only in page memory.',
     missing:'Application authentication is not initialized. The deployment owner must configure it through the native deployment flow.', required:'Enter the access token supplied by the instance owner.', unknown:'Backend status is unknown. Check the deployment or login entry.',
     boundary:'Online means a recent authenticated heartbeat. Service states are local process observations, not proof of inbound Cloudflare/Tailscale or SSH connectivity.',
-    create:'Enroll node',label:'Node label',columns:['Node','Presence','Last received','SSH','Cloudflare','Tailscale','Actions'],
+    create:'Enroll node',label:'Node label',columns:['Node','Presence','Reporter version','Last received','SSH','Cloudflare','Tailscale','Actions'],
+    versionUnknown:'No report', versionLast:'Version from the last heartbeat', copyUpgrade:'Copy upgrade command', upgradeCopied:'Upgrade command copied. Run it in a root terminal on the target node.',
     reissue:'Restore original node',revoke:'Revoke reporting',replaceConfirm:'This ticket is bound to the selected node and rotates its reporting credential on claim. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
     delivery:'One-time enrollment',warning:'The code is shown only now. On lost responses or interrupted installation, reconcile this same node instead of creating another.',code:'Separate terminal code',expires:'Expires',copy:'Copy installer command',hide:'Clear delivery',
     root:'Run the command on the verified Linux host with trusted CA certificates, curl or wget, and sha256sum available. It verifies the downloaded script and requests sudo if needed. On hosts with only su, run su - first. It installs python3 only if absent and requires Python 3.10+. Enter the short code at the hidden terminal prompt. Restore binds the original UID and restores heartbeat reporting.',
@@ -67,9 +69,12 @@ async function refresh() {
 }
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 function installCommand(ticket, restoreUid) {
+  const restoreArg = restoreUid ? ' --restore-node ' + quote(restoreUid) : '';
+  return bootstrapCommand('--ticket ' + quote(ticket) + restoreArg);
+}
+function bootstrapCommand(args) {
   const bootstrap = installer.bootstrap;
   const url = quote(bootstrap.url), sha = quote(bootstrap.sha256);
-  const restoreArg = restoreUid ? ' --restore-node ' + quote(restoreUid) : '';
   return [
     '(set -eu; umask 077;',
     "command -v sha256sum >/dev/null 2>&1 || { echo 'GF_BOOTSTRAP_ERROR SHA256SUM_REQUIRED' >&2; exit 1; };",
@@ -78,7 +83,7 @@ function installCommand(ticket, restoreUid) {
     'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' 0; trap \'exit 130\' HUP INT TERM;',
     `if command -v curl >/dev/null 2>&1; then status=$(curl -q -fsS --proto '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 10 --max-time 60 --max-filesize 262144 -H 'User-Agent: GhostFleet-Bootstrap/1' --cacert "$ca" -w '%{http_code}' ${url} -o "$d/join.sh") || exit 1; [ "$status" = 200 ] || { echo 'GF_BOOTSTRAP_ERROR BOOTSTRAP_HTTP_STATUS' >&2; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget --no-config -q --https-only --max-redirect=0 --timeout=30 --tries=1 --user-agent='GhostFleet-Bootstrap/1' --ca-certificate="$ca" -O "$d/join.sh" ${url}; else echo 'GF_BOOTSTRAP_ERROR CURL_OR_WGET_REQUIRED' >&2; exit 1; fi;`,
     `printf '%s  %s\\n' ${sha} "$d/join.sh" | sha256sum -c -;`,
-    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} --ticket ${quote(ticket)}${restoreArg})`,
+    `/bin/sh "$d/join.sh" --origin ${quote(nodeOrigin)} ${args})`,
   ].join(' ');
 }
 async function makeTicket(node) {
@@ -107,15 +112,28 @@ function render() {
   const body = $('nodes'); body.replaceChildren();
   for (const n of rows) {
     const tr = document.createElement('tr'), label = cell(n.label), small = document.createElement('small'); small.textContent = n.node_uid; label.append(small); tr.append(label);
-    const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge); tr.append(state,cell(date(n.last_seen_at)));
+    const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge);
+    const version = cell(n.report?.reporter_version ?? t('versionUnknown'));
+    if (n.report?.reporter_version) version.title = t('versionLast');
+    tr.append(state,version,cell(date(n.last_seen_at)));
     for (const role of ['ssh','cloudflared','tailscaled']) tr.append(cell(t('states')[n.report?.services?.[role]] ?? '—'));
     const actions = cell('');
     if (access === 'operator') for (const [labelKey, handler] of [['reissue',makeTicket],['revoke',revoke]]) {
       const b = document.createElement('button'); b.type='button'; b.textContent=t(labelKey); b.disabled=busy || (labelKey==='reissue'&&!installer); b.addEventListener('click',()=>handler(n)); actions.append(b);
     }
+    if (access === 'operator' && installer && n.report?.reporter_version) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = t('copyUpgrade');
+      b.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(bootstrapCommand('--upgrade-node ' + quote(n.node_uid)));
+          feedback(t('upgradeCopied'));
+        } catch (error) { feedback(error.message); }
+      });
+      actions.append(b);
+    }
     tr.append(actions); body.append(tr);
   }
-  if (!rows.length) { const tr=document.createElement('tr'),td=cell(t('empty')); td.colSpan=7;tr.append(td);body.append(tr); }
+  if (!rows.length) { const tr=document.createElement('tr'),td=cell(t('empty')); td.colSpan=t('columns').length;tr.append(td);body.append(tr); }
   controls();
 }
 $('login-form').addEventListener('submit',async event=>{

@@ -125,6 +125,51 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn('Restart=', hb.SERVICE_TEXT)
         self.assertIn('OnUnitInactiveSec=60s', hb.TIMER_TEXT)
 
+class UpgradeTests(unittest.TestCase):
+    def test_upgrade_rolls_back_and_repeats_without_touching_credentials_or_units(self):
+        source = SOURCE.read_bytes()
+        old_source = source.replace(b"VERSION = '1.1.0'", b"VERSION = '1'")
+        args = SimpleNamespace(origin=config()['origin'], expected_node_uid=UID,
+                               sha256=hb.hashlib.sha256(source).hexdigest())
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            paths = {name: root / getattr(hb, name).relative_to('/')
+                     for name in ('CONFIG', 'MANIFEST', 'SCRIPT', 'SERVICE', 'TIMER')}
+            with patch.multiple(hb, **paths):
+                for name in ('CONFIG', 'SCRIPT', 'SERVICE'):
+                    paths[name].parent.mkdir(parents=True, exist_ok=True)
+                paths['CONFIG'].write_bytes(json.dumps(config(), indent=4).encode())
+                paths['CONFIG'].chmod(0o600)
+                installed = {hb.SCRIPT: old_source, hb.SERVICE: hb.SERVICE_TEXT.encode(),
+                             hb.TIMER: hb.TIMER_TEXT.encode()}
+                for path, data in installed.items():
+                    path.write_bytes(data)
+                manifest = {'protocol': 'ghostfleet-presence-install/v1',
+                            'files': {str(path): hb.hashlib.sha256(data).hexdigest()
+                                      for path, data in installed.items()}}
+                hb.MANIFEST.write_text(json.dumps(manifest))
+                initial_manifest = hb.MANIFEST.read_bytes()
+                unchanged = {key: paths[key].read_bytes() for key in ('CONFIG', 'SERVICE', 'TIMER')}
+                real_write = hb.atomic_write
+                with patch.object(hb, 'systemctl', side_effect=[None, None, hb.ClientError('FAILED'), None]):
+                    with self.assertRaisesRegex(hb.ClientError, 'GF_UPGRADE_FAILED_ROLLED_BACK'):
+                        hb.upgrade(args)
+                self.assertEqual(hb.SCRIPT.read_bytes(), old_source)
+                self.assertEqual(hb.MANIFEST.read_bytes(), initial_manifest)
+                self.assertFalse(hb.upgrade_journal().exists())
+                output = io.StringIO()
+                with patch.object(hb, 'systemctl'), patch.object(hb, 'atomic_write', side_effect=real_write) as write, \
+                     contextlib.redirect_stdout(output):
+                    hb.upgrade(args)
+                    write.reset_mock()
+                    hb.upgrade(args)
+                    write.assert_not_called()
+                self.assertEqual(output.getvalue().splitlines(),
+                                 ['GF_UPGRADE_OK ' + hb.VERSION, 'GF_UPGRADE_UNCHANGED ' + hb.VERSION])
+                self.assertEqual(hb.SCRIPT.read_bytes(), source)
+                self.assertEqual({key: paths[key].read_bytes() for key in unchanged}, unchanged)
+
+
 class RepairTests(unittest.TestCase):
     def test_repair_reuses_saved_identity_and_local_script_without_claim(self):
         with tempfile.TemporaryDirectory() as d:

@@ -20,12 +20,14 @@ fail() {
 
 usage() {
   printf '%s\n' 'Usage: join.sh --origin https://example.invalid --ticket ticket-UUID [--replace | --restore-node node-UUID]' >&2
+  printf '%s\n' '       join.sh --origin https://example.invalid --upgrade-node node-UUID' >&2
 }
 
 origin=''
 ticket=''
 replace=0
 restore_node=''
+upgrade_node=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --origin)
@@ -40,6 +42,9 @@ while [ "$#" -gt 0 ]; do
     --restore-node)
       [ "$#" -ge 2 ] && [ -z "$restore_node" ] && [ -n "$2" ] || { usage; fail INVALID_ARGUMENTS; }
       restore_node=$2; shift 2 ;;
+    --upgrade-node)
+      [ "$#" -ge 2 ] && [ -z "$upgrade_node" ] && [ -n "$2" ] || { usage; fail INVALID_ARGUMENTS; }
+      upgrade_node=$2; shift 2 ;;
     *)
       usage; fail INVALID_ARGUMENTS ;;
   esac
@@ -73,7 +78,12 @@ validate_id() {
     *[!0-9a-f]*) fail "$3" ;;
   esac
 }
-validate_id "$ticket" ticket INVALID_TICKET
+if [ -n "$upgrade_node" ]; then
+  [ -z "$ticket$restore_node" ] && [ "$replace" -eq 0 ] || fail INVALID_ARGUMENTS
+  validate_id "$upgrade_node" node INVALID_NODE_UID
+else
+  validate_id "$ticket" ticket INVALID_TICKET
+fi
 if [ -n "$restore_node" ]; then
   [ "$replace" -eq 0 ] || fail INVALID_ARGUMENTS
   validate_id "$restore_node" node INVALID_NODE_UID
@@ -88,7 +98,9 @@ esac
 [ "${#INSTALLER_BYTES}" -le 6 ] && [ "$INSTALLER_BYTES" -gt 0 ] && [ "$INSTALLER_BYTES" -le 262144 ] || fail INVALID_PINNED_INSTALLER
 
 [ "$(uname -s)" = Linux ] || fail LINUX_REQUIRED
-[ -r /dev/tty ] && [ -t 0 ] || fail INTERACTIVE_TERMINAL_REQUIRED
+if [ -z "$upgrade_node" ]; then
+  [ -r /dev/tty ] && [ -t 0 ] || fail INTERACTIVE_TERMINAL_REQUIRED
+fi
 command -v sha256sum >/dev/null 2>&1 || fail SHA256SUM_REQUIRED
 if command -v curl >/dev/null 2>&1; then
   downloader=curl
@@ -125,6 +137,7 @@ fi
 
 package_manager=''
 if [ "$needs_python" -eq 1 ]; then
+  [ -z "$upgrade_node" ] || fail PYTHON3_REQUIRED_FOR_UPGRADE
   case "$family" in
     debian)
       command -v apt-get >/dev/null 2>&1 || fail PACKAGE_MANAGER_UNAVAILABLE
@@ -142,6 +155,7 @@ fi
 
 # Elevate the already verified local file only after all read-only preflight.
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
+  [ -z "$upgrade_node" ] || fail ROOT_REQUIRED_RUN_IN_ROOT_SHELL
   command -v sudo >/dev/null 2>&1 || fail ROOT_REQUIRED_RUN_IN_ROOT_SHELL
   set -- --origin "$origin" --ticket "$ticket"
   [ "$replace" -eq 0 ] || set -- "$@" --replace
@@ -199,6 +213,11 @@ actual_bytes=$(wc -c < "$installer_file" | tr -d '[:space:]')
 actual_sha=$(sha256sum "$installer_file" | awk '{print $1}')
 [ "$actual_sha" = "$INSTALLER_SHA256" ] || fail INSTALLER_HASH_MISMATCH
 
+if [ -n "$upgrade_node" ]; then
+  printf '%s\n' 'GhostFleet: verified installer; updating the existing reporter.'
+  "$PYTHON3" -I "$installer_file" upgrade --origin "$origin" --expected-node-uid "$upgrade_node" --sha256 "$INSTALLER_SHA256"
+  exit
+fi
 printf '%s\n' 'GhostFleet: verified installer; entering one-time enrollment.'
 set -- "$PYTHON3" -I "$installer_file" install --origin "$origin" --ticket "$ticket"
 [ "$replace" -eq 0 ] || set -- "$@" --replace

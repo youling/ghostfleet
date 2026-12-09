@@ -138,6 +138,8 @@ node scripts/check-presence-release.mjs \
 
 如果凭据已经落盘，同一条恢复命令会续跑本地安装，不再次请求短码或领取。领取结果不明且本地没有保存该次凭据时，从原节点签发新恢复票据，勿新建节点。旧 API 的普通重发和 `--replace` 保留原行为。恢复票据只影响心跳。
 
+已纳管且上报凭据有效的 Linux 节点可以在面板复制“升级命令”。在可信的 root 执行环境运行，参数包含 `--upgrade-node <原 UID>`。它校验安装摘要、本机 UID 与现役 origin，以及旧安装清单、服务单元和 timer。正常升级只替换上报器与清单。新版本启动失败时恢复旧文件。若主机中断，可重跑同一个已核验制品，先恢复未完成事务再试。同摘要复跑只触发寻常心跳，无文件变更。先选一台节点读回新心跳和实际摘要，再分批执行。面板“上报器版本”来自该节点最近一次心跳，旁边的心跳状态和接收时间表明读数是否新鲜。
+
 重装现场还要分别用现有实例入口恢复并验收原生服务：
 
 - **Tailscale** → 恢复原设备角色和完整 MagicDNS 名称绑定，验证新设备身份与实际 SSH；有可用入口后再清理旧设备。
@@ -179,6 +181,8 @@ Exit `0` proves only that both **installer and bootstrap SHA-256 pins** match th
 4. After `GF_ORIGINAL_NODE_HEARTBEAT_OK`, independently verify a fresh Panel receipt under the original UID and subsequent automatic heartbeats.
 
 Once the credential has persisted, rerun the same command to resume locally without a new prompt or claim. If no credential from that attempt was saved and the claim outcome is uncertain, issue a new recovery ticket for the original UID. Legacy API reissue and `--replace` keep their original behavior. Recovery tickets have reporting authority only.
+
+For an already enrolled Linux node with working reporting credentials, use the Console's **Copy upgrade command** and run it as root. The pinned command checks the existing node UID, reporting origin, install manifest and active timer. This upgrade replaces the reporter and its manifest, retaining credentials and units. If the new service run fails it restores the previous files. Retry the same pinned version after an interruption to reconcile a pending upgrade. Reapplying the same digest sends a fresh heartbeat without rewriting files. Verify a canary's new heartbeat and installed digest before widening the rollout. **Reporter version** shows the last heartbeat's version alongside its age and presence state.
 
 For a clean reinstall, independently recover and verify native access. Verify the restored Tailscale role, device identity, full MagicDNS name and actual SSH access. Reuse the Cloudflare Tunnel, verify connector health, then check the Worker SSH host pin and execute an approved SSH readback. Before restoring a K3s server, verify the original cluster, the surviving quorum, a usable snapshot and API/etcd reachability. The existing cluster operator handles any confirmed stale member, then independently verifies Ready, voting health and the original node role.
 
