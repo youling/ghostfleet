@@ -1,0 +1,15 @@
+{
+  "preferred": "0.1.1",
+  "versions": {
+    "0.1.1": {
+      "source": "be57c14c29ff655a67ac5beb8408512be031ff3e",
+      "archive": "77c03a80020b481ad25d3c2492963b6094a26abc4f386aea287e7e1b8122d956",
+      "executable": "d1a1f3a289d6e58516bbf8908e69381a72a4ab91c0ea3c230b1d6aefc2f12f8a"
+    },
+    "0.1.0": {
+      "source": "3fac441830eef881a1a4240c5f5fbf85921fb71a",
+      "archive": "2ba16e111a93a32306215a73c0f95d069afe7a55b3fca4f232c2f474137646dd",
+      "executable": "5b727f710bd9aca4f76bbceafa6c343e6d98a867e70dc9c7cfb3689ea686ac00"
+    }
+  }
+}

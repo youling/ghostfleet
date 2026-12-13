@@ -1,5 +1,9 @@
 # GhostFleet
 
+**[Windows x64 试验组件 / Windows x64 pilot](windows/README.md)** · TraceScalpel 是逆向分析与诊断工具。仅限获授权的设备和用途，安装前阅读[控制端风险及责任说明](SECURITY.md)。本适配器仅提供本地能力检查和合成自检。
+
+TraceScalpel is a reverse-engineering and diagnostics tool. Read the [controller risk and liability notice](SECURITY.md) before use. The adapter provides local discovery and synthetic tests only.
+
 **原生 SSH 远控，轻量纳管与节点状态。** 已入网设备优先通过核验过的完整 MagicDNS 名接入 OpenSSH，Cloudflare Tunnel 可作为独立授权的入口。薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。参见[默认身份与寻址](docs/REMOTE_ACCESS.md#默认身份与寻址)。
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
