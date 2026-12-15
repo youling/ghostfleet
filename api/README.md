@@ -8,6 +8,12 @@
 
 For a fresh node, call `issueEnrollmentTicket({mode:'panel_first', label, selection, attempt_id:crypto.randomUUID()})`. Keep this intent for retries. Run the HTTPS entry from a trusted operator directory using Linux, a root TTY, systemd, Python 3.10+ and trusted CAs. Enter the grouped code once. Its first four characters locate the ticket and the final six verify it. Five failures lock the ticket. Expiry is ten minutes. The initial HTTPS download is the trust anchor. This mode cannot rebind an existing identity or authorize providers. The device-first procedure below remains available for advanced pairing.
 
+### 重复运行 / Re-running the entry
+
+已注册主机再次运行固定入口时，客户端只读检查本机登记来源、安装文件摘要、已启用且运行的定时器，以及最近 180 秒内一次成功的上报服务退出。符合时输出 `GF_ENROLL_UNCHANGED` 并返回 0，不输码、不重新领取、不升级、不重启。域名不符、残缺、升级中或近期上报无法确认时返回非零，核对原节点后按原身份恢复。面板的最新接收时间和组件需另行核对。
+
+On a repeat run, a matching local origin, intact install manifest and files, enabled active timer and successful one-shot exit within 180 seconds produce `GF_ENROLL_UNCHANGED` and exit 0. No prompt, claim, upgrade or restart occurs. A mismatch, partial install, pending upgrade or unconfirmed report returns nonzero. Reconcile the original identity before recovery. Verify server receipt and component state separately.
+
 ## 节点选择与回执 / Selection and status
 
 签发前选云服务器、通用服务器或计算下位机。目标配置来自 `selection_options`。必选上报器、SSH 和 Tailscale，Cloudflare 与自动更新默认勾选，K3s Agent 仅限计算下位机。既有已领取节点可用 `setEnrollmentSelection(node_uid, selection, revision)` 补选，无需重发。冲突后重新读取节点。选择不授予控制权，也不安装组件。按本次票据与领取时间核对新心跳。短码输入时可见，终端录屏和旁观者可看到它。不要转发短码。

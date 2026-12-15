@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -176,6 +177,76 @@ def first_use(domain, pin):
     return {origin: origin}
 
 
+CONFIG = Path('/etc/ghostfleet/presence.json')
+MANIFEST = CONFIG.with_name('presence-install.json')
+PROGRAM = Path('/usr/local/libexec/ghostfleet-heartbeat.py')
+UNIT = Path('/etc/systemd/system/ghostfleet-heartbeat.service')
+TIMER = UNIT.with_suffix('.timer')
+JOURNAL = CONFIG.with_name('presence-upgrade.json')
+
+
+def installed_bytes(path):
+    for parent in path.parents:
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise EnrollmentError('UNSAFE_REPORTER_INSTALL_PATH')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        forbidden = 0o077 if path == CONFIG else 0o022
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & forbidden:
+            raise EnrollmentError('UNSAFE_REPORTER_INSTALL_PATH')
+        data = stream.read(MAX_BOOTSTRAP_BYTES + 1)
+    if not data or len(data) > MAX_BOOTSTRAP_BYTES:
+        raise EnrollmentError('INCOMPLETE_REPORTER_INSTALL')
+    return data
+
+
+def unit_properties(unit, names):
+    response = subprocess.run(['/usr/bin/systemctl', '--system', 'show', '--property=' + ','.join(names),
+                               '--', unit.name], capture_output=True, text=True, timeout=5, check=True,
+                              env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+    return dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
+
+
+def already_reporting(origin):
+    # Never execute a local reporter or send its credentials to check a repeat invocation.
+    if not any(os.path.lexists(p) for p in (CONFIG, MANIFEST, PROGRAM, UNIT, TIMER, JOURNAL)):
+        return False
+    if os.path.lexists(JOURNAL):
+        raise EnrollmentError('REPORTER_UPGRADE_IN_PROGRESS')
+    try:
+        cfg = json.loads(installed_bytes(CONFIG))
+        if cfg['origin'] != origin:
+            raise EnrollmentError('EXISTING_REPORTER_ORIGIN_MISMATCH')
+        if (not re.fullmatch(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', cfg['node_uid'])
+                or not re.fullmatch(r'gf_hb_[A-Za-z0-9_-]{43}', cfg['reporting_token'])
+                or set(cfg['units']) != {'ssh', 'cloudflared', 'tailscaled'}
+                or any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,120}\.service', u)
+                       for u in cfg['units'].values())):
+            raise EnrollmentError('INVALID_REPORTER_CONFIG')
+        manifest = json.loads(installed_bytes(MANIFEST))
+        actual = {str(p): hashlib.sha256(installed_bytes(p)).hexdigest() for p in (PROGRAM, UNIT, TIMER)}
+        if manifest['protocol'] != 'ghostfleet-presence-install/v1' or manifest['files'] != actual:
+            raise EnrollmentError('REPORTER_INSTALL_DRIFT')
+        common = ['LoadState', 'NeedDaemonReload', 'ActiveState']
+        timer = unit_properties(TIMER, common + ['UnitFileState'])
+        service = unit_properties(UNIT, common + ['Result', 'ExecMainStatus', 'ExecMainExitTimestampMonotonic'])
+        if any(u['LoadState'] != 'loaded' or u['NeedDaemonReload'] != 'no' for u in (timer, service)):
+            raise EnrollmentError('REPORTER_UNIT_NOT_READY')
+        if timer['ActiveState'] != 'active' or timer['UnitFileState'] != 'enabled':
+            raise EnrollmentError('REPORTER_TIMER_NOT_READY')
+        ended = int(service['ExecMainExitTimestampMonotonic'])
+        # One-shot is normally inactive. Avoid declaring success during a failed or stale run.
+        if (service['Result'] != 'success' or service['ExecMainStatus'] != '0' or
+                service['ActiveState'] not in ('inactive', 'activating') or ended <= 0 or
+                not 0 <= time.monotonic() - ended / 1_000_000 <= 180):
+            raise EnrollmentError('REPORTER_RECENT_SUCCESS_UNCONFIRMED')
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, RecursionError):
+        raise EnrollmentError('REPORTER_CHECK_FAILED') from None
+    return True
+
+
 def main():
     try:
         if not hasattr(os, 'geteuid') or os.geteuid() != 0 or not sys.stdin.isatty():
@@ -185,8 +256,11 @@ def main():
         if panel_first or (len(sys.argv) == 4 and sys.argv[1] == '--first-use'):
             domain, pin = sys.argv[2:]
             trusted = first_use(domain, pin)
-            if panel_first and os.path.lexists('/etc/ghostfleet/presence.json'):
-                raise EnrollmentError('ALREADY_REGISTERED_CONFIGURE_IN_PANEL')
+            if panel_first and already_reporting(origin_for(domain)):
+                print('GF_ENROLL_UNCHANGED REPORTER_RECENT_SUCCESS')
+                print('已在此控制端登记，本机近期上报成功。未做更改。请在面板原节点配置身份和组件。')
+                print('Already registered here. Recent local report succeeded. No changes. Configure the existing node in the panel.')
+                return 0
         elif len(sys.argv) == 1:
             trusted = trusted_origins()
             domain = input('纳管域名 / Enrollment domain: ')

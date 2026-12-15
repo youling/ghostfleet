@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import uuid
 from unittest.mock import patch
 
 
@@ -131,6 +132,53 @@ class EnrollmentTest(unittest.TestCase):
         self.assertIn('visible', prompt.call_args.args[0])
         self.assertIn('Reporter started', transcript.getvalue())
         self.assertNotIn('AB2XY3', transcript.getvalue())
+
+    def test_repeat_on_registered_host_never_prompts_or_claims(self):
+        from contextlib import redirect_stdout
+        transcript = io.StringIO()
+        with patch.object(wizard.sys, 'argv', ['client.py', '--panel-first', self.node[8:], 'a'*64]), \
+                patch.object(wizard.os, 'geteuid', return_value=0, create=True), \
+                patch.object(wizard.sys.stdin, 'isatty', return_value=True), \
+                patch.object(wizard, 'first_use', return_value={self.node:self.node}), \
+                patch.object(wizard, 'already_reporting', return_value=True) as checked, \
+                patch.object(wizard, 'enroll', side_effect=AssertionError('claim')), \
+                patch('builtins.input', side_effect=AssertionError('prompt')), redirect_stdout(transcript):
+            self.assertEqual(wizard.main(), 0)
+        checked.assert_called_once_with(self.node)
+        self.assertIn('GF_ENROLL_UNCHANGED', transcript.getvalue())
+        self.assertNotIn('REPORTER_STARTED', transcript.getvalue())
+
+    def test_existing_state_requires_same_origin_intact_files_and_recent_success(self):
+        cfg = {'origin':self.node, 'node_uid':'node-' + str(uuid.uuid4()),
+               'reporting_token':'gf_hb_' + 'a'*43, 'units':{'ssh':'sshd.service',
+               'tailscaled':'tailscaled.service', 'cloudflared':'cloudflared-ssh.service'}}
+        files = {p:p.name.encode() for p in (wizard.PROGRAM, wizard.UNIT, wizard.TIMER)}
+        manifest = {'protocol':'ghostfleet-presence-install/v1',
+                    'files':{str(p):hashlib.sha256(data).hexdigest() for p, data in files.items()}}
+        files[wizard.MANIFEST] = json.dumps(manifest).encode()
+        files[wizard.CONFIG] = json.dumps(cfg).encode()
+        timer = dict(ActiveState='active', UnitFileState='enabled', LoadState='loaded', NeedDaemonReload='no')
+        unit = dict(ActiveState='inactive', LoadState='loaded', NeedDaemonReload='no',
+                    Result='success', ExecMainStatus='0', ExecMainExitTimestampMonotonic='900000000')
+        with patch.object(wizard.os.path, 'lexists', side_effect=lambda p:p in files), \
+                patch.object(wizard, 'installed_bytes', side_effect=files.__getitem__), \
+                patch.object(wizard.time, 'monotonic', return_value=1000), \
+                patch.object(wizard, 'unit_properties', side_effect=lambda p,n:timer if p == wizard.TIMER else unit):
+            self.assertTrue(wizard.already_reporting(self.node))
+            with self.assertRaisesRegex(wizard.EnrollmentError, 'ORIGIN_MISMATCH'):
+                wizard.already_reporting(self.panel)
+            for item,change in [(unit,dict(Result='exit-code')), (unit,dict(ExecMainStatus='1')),
+                                (timer,dict(UnitFileState='disabled')), (timer,dict(ActiveState='inactive')),
+                                (unit,dict(NeedDaemonReload='yes')), (unit,dict(ExecMainExitTimestampMonotonic='1')),
+                                (files,{wizard.CONFIG:b'{}'}), (files,{wizard.MANIFEST:b'invalid'}),
+                                (files,{wizard.JOURNAL:b'pending'}), (files,{wizard.PROGRAM:b'drift'})]:
+                with patch.dict(item, change), self.assertRaises(wizard.EnrollmentError):
+                    wizard.already_reporting(self.node)
+            del files[wizard.CONFIG]
+            with self.assertRaises(wizard.EnrollmentError):
+                wizard.already_reporting(self.node)
+            files.clear()
+            self.assertFalse(wizard.already_reporting(self.node))
 
     def test_domain_requires_bare_dns_name(self):
         for domain in ('https://panel.example.invalid', 'example.invalid/path', 'owner@example.invalid', 'localhost'):
