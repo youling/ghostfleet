@@ -72,11 +72,20 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [attempt_id, request_id, profile]
+              required: [attempt_id, profile]
+              oneOf:
+                - required: [mode, selection, label]
+                  not:
+                    anyOf:
+                      - required: [node_uid]
+                      - required: [request_id]
+                - required: [request_id]
+                  not: {required: [mode]}
               anyOf:
                 - required: [label]
                 - required: [node_uid]
               properties:
+                mode: {const: panel_first}
                 attempt_id: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'}
                 request_id: {$ref: '#/components/schemas/Digest'}
                 profile: {const: FULL_MANAGED_LOWER_NODE}
@@ -209,6 +218,18 @@ paths:
                   node_origin: {type: string, format: uri}
                   artifact: {$ref: '#/components/schemas/Asset'}
         default: {$ref: '#/components/responses/Failure'}
+  /enroll.sh:
+    servers: *nodeServers
+    get:
+      operationId: downloadEnrollmentEntry
+      security: []
+      responses:
+        '200':
+          description: Interactive POSIX script for a new node. Binds the deployment origin and current client and host digests.
+          content:
+            text/plain:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
   /v1/managed-enrollment/requests:
     servers: *nodeServers
     post:
@@ -243,8 +264,22 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [request_id, request_secret, short_code]
+              required: [short_code]
+              oneOf:
+                - required: [bootstrap_sha256]
+                  properties:
+                    short_code: {pattern: '^.{4}-.{6}$'}
+                  not:
+                    anyOf:
+                      - required: [request_id]
+                      - required: [request_secret]
+                      - required: [expected_node_uid]
+                - required: [request_id, request_secret]
+                  properties:
+                    short_code: {maxLength: 6}
+                  not: {required: [bootstrap_sha256]}
               properties:
+                bootstrap_sha256: {$ref: '#/components/schemas/Digest'}
                 request_id: {$ref: '#/components/schemas/Digest'}
                 request_secret: {$ref: '#/components/schemas/Digest'}
                 short_code: {$ref: '#/components/schemas/Code'}
@@ -321,7 +356,7 @@ components:
               expires_at: {type: string, format: date-time}
   schemas:
     Digest: {type: string, pattern: '^[0-9a-f]{64}$'}
-    Code: {type: string, pattern: '^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{6}$'}
+    Code: {type: string, pattern: '^([0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4}-)?[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{6}$'}
     Uid: {type: string, pattern: '^node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'}
     Asset:
       type: object
@@ -363,13 +398,14 @@ components:
     Guide:
       type: object
       additionalProperties: false
-      required: [ok, profile, stage, node_origin, requirements, command, client, artifact, selection_options]
+      required: [ok, profile, stage, node_origin, requirements, command, client, artifact, selection_options, entry_url]
       properties:
         ok: {const: true}
         profile: {const: FULL_MANAGED_LOWER_NODE}
         stage: {const: host-reporter}
         node_origin: {type: string, format: uri}
         selection_options: {$ref: '#/components/schemas/SelectionOptions'}
+        entry_url: {type: string, format: uri}
         command: {type: string, minLength: 1}
         requirements: {type: array, items: {type: string}}
         client: {$ref: '#/components/schemas/Asset'}

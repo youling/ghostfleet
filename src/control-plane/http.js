@@ -47,6 +47,35 @@ async function verifiedAsset(env, bootstrap) {
   }
 }
 
+export async function enrollmentEntry(env) {
+  const guide = await enrollmentGuide(env);
+  if (!guide.ok) return guide;
+  const {node_origin, client, artifact} = await guide.json();
+  // Keep stdin attached to the terminal. Both embedded values were validated above.
+  const script = `#!/bin/sh
+set -eu
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ -t 0 ] || { echo "Run sh enroll.sh in an interactive terminal" >&2; exit 1; }
+[ -x /usr/bin/python3 ] || { echo "Python 3.10+ required" >&2; exit 1; }
+exec /usr/bin/python3 -I -c '
+import hashlib,sys,urllib.request
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args): return None
+req=urllib.request.Request("${client.url}",headers={"User-Agent":"GhostFleet-Enrollment/1.0"})
+try:
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as response:
+        if response.status!=200 or response.geturl()!=req.full_url: sys.exit("CLIENT_FETCH_FAILED")
+        data=response.read(262145)
+except OSError: sys.exit("CLIENT_FETCH_FAILED")
+if len(data)>262144 or hashlib.sha256(data).hexdigest()!="${client.sha256}": sys.exit("CLIENT_HASH_MISMATCH")
+exec(compile(data,"client.py","exec"),{"__name__":"__main__"})
+' --panel-first ${node_origin.slice(8)} ${artifact.sha256}
+`;
+  return new Response(script, {headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store',
+    'x-content-type-options':'nosniff'}});
+}
+
 async function enrollmentGuide(env) {
   // Only a deployment-owned DNS origin and hex digests may enter the command.
   const origin = env.GHOSTFLEET_NODE_ORIGIN;
@@ -65,7 +94,7 @@ async function enrollmentGuide(env) {
     'echo "' + client.sha256 + '  $d/client.py" | sha256sum -c -',
     '/usr/bin/python3 -I "$d/client.py" --first-use ' + origin.slice(8) + ' ' + artifact.sha256 + ')',
   ].join('; ');
-  return json({ ok: true, profile: MANAGED_PROFILE, stage: 'host-reporter', selection_options: SELECTION_OPTIONS, node_origin: origin, client, artifact,
+  return json({ ok: true, profile: MANAGED_PROFILE, stage: 'host-reporter', selection_options: SELECTION_OPTIONS, entry_url: origin + '/enroll.sh', node_origin: origin, client, artifact,
     requirements: ['linux', 'root-tty', 'systemd', 'python>=3.10', 'curl', 'sha256sum'], command });
 }
 

@@ -41,6 +41,20 @@ class EnrollmentTest(unittest.TestCase):
 
         return SimpleNamespace(open=open_url), calls
 
+    def test_panel_first_asks_once_without_pairing(self):
+        opener, calls = self.opener()
+        pin = hashlib.sha256(self.script).hexdigest()
+        prompts = []
+        def launch(argv, *, input, text, env):
+            self.assertEqual(json.loads(input), {'short_code':'AB23-CD4567', 'bootstrap_sha256':pin})
+            self.assertNotIn('CD4567', str(argv) + str(env))
+            return SimpleNamespace(returncode=0)
+        wizard.enroll(self.panel[8:], lambda: prompts.append(True) or 'ab23cd4567', self.fail,
+            trusted=self.trusted, opener=opener, launch=launch, expected_pin=pin, panel_first=True)
+        self.assertEqual(prompts, [True])
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(not body for url, body in calls))
+
     def test_domain_and_code_pair_then_launch_with_credentials_only_in_stdin(self):
         opener, calls = self.opener()
         shown = []

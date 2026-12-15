@@ -96,7 +96,7 @@ def metadata(raw):
     return node_origin, pin, artifact['url']
 
 
-def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, expected_pin=None):
+def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, expected_pin=None, panel_first=False):
     enrollment_origin = origin_for(domain)
     expected_node_origin = trusted.get(enrollment_origin)
     if expected_node_origin is None:
@@ -111,6 +111,17 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
     script = download(opener, url, MAX_BOOTSTRAP_BYTES)
     if not hmac.compare_digest(hashlib.sha256(script).hexdigest(), pin):
         raise EnrollmentError('MANAGED_BOOTSTRAP_DIGEST_MISMATCH')
+    if panel_first:
+        code = read_code().strip().upper()
+        if not re.fullmatch(r'[0-9A-HJKMNP-TV-Z]{4}-?[0-9A-HJKMNP-TV-Z]{6}', code, re.ASCII):
+            raise EnrollmentError('INVALID_SHORT_CODE')
+        payload = {'short_code': code[:4] + '-' + code[-6:], 'bootstrap_sha256': pin}
+    else:
+        payload = register_pair(opener, node_origin, expected_pin, read_code, show_request)
+    launch_host(script, node_origin, payload, launch)
+
+
+def register_pair(opener, node_origin, expected_pin, read_code, show_request):
     secret = secrets.token_hex(32)
     request_id = hashlib.sha256(secret.encode('ascii')).hexdigest()
     registration = {'request_id': request_id}
@@ -126,12 +137,16 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
     code = read_code().strip()
     if not CODE.fullmatch(code):
         raise EnrollmentError('INVALID_SHORT_CODE')
+    return {'request_id': request_id, 'request_secret': secret, 'short_code': code.upper()}
+
+
+def launch_host(script, node_origin, proof, launch):
     with tempfile.TemporaryDirectory(prefix='ghostfleet-enroll-') as temporary:
         path = Path(temporary) / 'managed-bootstrap.sh'
         path.write_bytes(script)
         path.chmod(0o600)
         # No credential in environment, argv, or a persistent file.
-        payload = json.dumps({'request_id': request_id, 'request_secret': secret, 'short_code': code.upper()})
+        payload = json.dumps(proof)
         result = launch(['/bin/sh', str(path), '--origin', node_origin], input=payload + '\n', text=True,
             env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
         if result.returncode:
@@ -166,9 +181,12 @@ def main():
         if not hasattr(os, 'geteuid') or os.geteuid() != 0 or not sys.stdin.isatty():
             raise EnrollmentError('TRUSTED_ROOT_TERMINAL_REQUIRED')
         pin = None
-        if len(sys.argv) == 4 and sys.argv[1] == '--first-use':
+        panel_first = len(sys.argv) == 4 and sys.argv[1] == '--panel-first'
+        if panel_first or (len(sys.argv) == 4 and sys.argv[1] == '--first-use'):
             domain, pin = sys.argv[2:]
             trusted = first_use(domain, pin)
+            if panel_first and os.path.lexists('/etc/ghostfleet/presence.json'):
+                raise EnrollmentError('ALREADY_REGISTERED_CONFIGURE_IN_PANEL')
         elif len(sys.argv) == 1:
             trusted = trusted_origins()
             domain = input('纳管域名 / Enrollment domain: ')
@@ -176,7 +194,7 @@ def main():
             raise EnrollmentError('INVALID_ARGUMENTS')
         enroll(domain, lambda: input('短码（输入可见） / Short code (visible): '),
             lambda identifier: print('请在面板选择此配对请求 / Select this pairing request in the Panel: ' + identifier),
-            trusted=trusted, expected_pin=pin)
+            trusted=trusted, expected_pin=pin, panel_first=panel_first)
         print('设备已配对，心跳上报器已启动。请在面板核对首报与组件状态。')
         print('本步骤未安装 Tailscale、Cloudflare 或 K3s，也未授予远程控制权限。')
         print('Paired. Reporter started. Check first heartbeat and components in the Console.')

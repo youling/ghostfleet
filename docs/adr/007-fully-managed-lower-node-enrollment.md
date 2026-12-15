@@ -1,6 +1,10 @@
 # ADR 007 — 真实 VPS 验证的全自动下位机纳管 / Fully managed lower-node enrollment
 
 状态：**ACCEPTED PRODUCT DIRECTION / IMPLEMENTATION IN PROGRESS**
+
+> #162 更新。新机默认面板先选身份和组件、签发短码，然后目标机运行固定 HTTPS 入口 `/enroll.sh`，只输入短码。域名来自部署配置。下文先配对再签发的流程保留给原身份重发和高级配对。新机短码只授权登记与上报，不产生 Provider 或 SSH 权限。详见 [API](../../api/README.md)。
+>
+> #162 supersedes the initial order for new hosts. Choose identity and components, issue a code, then run the deployment-bound HTTPS entry and enter only the code. Keep device-bound pairing for existing nodes. Registration and reporting alone confer no provider or SSH access.
 决策日期：2026-11-22
 Owner：Fleet Owner
 主线：GhostFleet #11；私有 DCR / Host 消费合同：ai-hub #300

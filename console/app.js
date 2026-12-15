@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE';
 const copy = {
   zh: { subtitle:'首次纳管与心跳状态 · 远程会话仍由原生 OpenSSH 提供', login:'连接控制面', connect:'连接', disconnect:'断开', refresh:'刷新',
+    enterCode:'在目标机输入短码', enterHelp:'执行上方短命令，域名会自动带入。按提示只输入完整短码（含连字符）。输入时字符可见。请勿把短码写入命令。',
     configure:'配置身份和组件', progress:'纳管进度', invalidSelection:'配置无效，请检查身份和组件。',
     identity:{cloud:'云服务器下位机',server:'通用服务器下位机',compute:'计算下位机'}, reported:'已收到首报',
     changed:'引导版本已变更，未签发短码。请重新连接面板，复制新命令并在目标机发起全新配对。已有节点请从原节点行重发。',
@@ -28,6 +29,7 @@ const copy = {
     status:{ONLINE:'在线',STALE:'心跳延迟',OFFLINE:'心跳超时',PENDING:'待首次心跳',REVOKED:'已撤销上报',UNREGISTERED:'未绑定上报',UNKNOWN:'未知'},
     states:{active:'活动',inactive:'未运行',failed:'失败',activating:'启动中',deactivating:'停止中',reloading:'重载中',not_found:'未安装/未找到',unknown:'未知'} },
   en: { subtitle:'Enrollment and presence · native OpenSSH remains the session transport', login:'Connect to control plane', connect:'Connect', disconnect:'Disconnect', refresh:'Refresh',
+    enterCode:'Enter the code on the target', enterHelp:'Run the short command above. The domain is supplied automatically. Enter only the full code, including the hyphen, when prompted. Characters are visible as you type. Keep the code out of the command.',
     configure:'Configure identity and components', progress:'Enrollment progress', invalidSelection:'Check the selected identity and components.',
     identity:{cloud:'Cloud server node',server:'General server node',compute:'Compute node'}, reported:'First report received',
     changed:'Bootstrap changed. No code issued. Reconnect, copy the new command and start a fresh pairing on the target. For existing nodes, reissue from the original row.',
@@ -57,13 +59,18 @@ let epoch = 0, session = new AbortController(), timer = null, busy = false;
 let enrollmentOpen = false, pairingFailed = false, ambiguous = false, target = null;
 let selectionOptions = null, selection = null, editing = false, selectionNotice = '';
 let tracking = null, snapshotStale = false, refreshSequence = 0;
+let panelFirst = false, entryUrl = null, deliveryEntry = null;
 const ticketAttemptKey = 'ghostfleet:initial-ticket-attempt';
 let ticketAttempt = null;
 try {
   const saved = JSON.parse(sessionStorage.getItem(ticketAttemptKey));
   if (typeof saved?.attempt_id === 'string') {
-    const managed = saved.profile === MANAGED_PROFILE && typeof saved.request_id === 'string';
-    if (managed && typeof saved.node_uid === 'string') {
+    const direct = saved.profile === MANAGED_PROFILE && saved.mode === 'panel_first';
+    const managed = direct || (saved.profile === MANAGED_PROFILE && typeof saved.request_id === 'string');
+    if (direct && typeof saved.label === 'string') {
+      ticketAttempt = { profile: MANAGED_PROFILE, mode: 'panel_first', label: saved.label, attempt_id: saved.attempt_id };
+      $('label').value = saved.label;
+    } else if (managed && typeof saved.node_uid === 'string') {
       ticketAttempt = { profile: MANAGED_PROFILE, node_uid: saved.node_uid, attempt_id: saved.attempt_id, request_id: saved.request_id };
     } else if (typeof saved.label === 'string') {
       ticketAttempt = { label: saved.label, attempt_id: saved.attempt_id,
@@ -94,6 +101,8 @@ function openEnrollment(node = null, configure = false) {
   enrollmentOpen = true;
   target = node;
   editing = configure;
+  panelFirst = !node;
+  entryUrl = null;
   selectionNotice = '';
   selection = node?.enrollment?.selection ?? null;
   tracking = null;
@@ -102,6 +111,7 @@ function openEnrollment(node = null, configure = false) {
   clearDelivery();
   render();
   if (node) $('enrollment').scrollIntoView({ block: 'start' });
+  if (node && !configure) void refresh();
 }
 function watchEnrollment(ticket) {
   tracking = { uid: ticket.node_uid, ticketId: ticket.ticket_id };
@@ -154,12 +164,20 @@ async function saveSelection() {
     if (e === epoch) { busy = false; render(); }
   }
 }
+function entryForOrigin() {
+  return /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(nodeOrigin)
+    ? nodeOrigin + '/enroll.sh' : null;
+}
 async function loadGuide(signal) {
   const e = epoch;
   try {
     const guide = await api('/v0/managed-enrollment-guide', 'GET', undefined, signal);
-    if (e === epoch && !signal.aborted && guide.selection_options) {
-      selectionOptions = guide.selection_options;
+    if (e === epoch && !signal.aborted) {
+      selectionOptions = guide.selection_options ?? selectionOptions;
+      entryUrl = guide.node_origin === nodeOrigin && guide.profile === MANAGED_PROFILE &&
+        guide.stage === 'host-reporter' && guide.entry_url === entryForOrigin() &&
+        managedBootstrap && guide.artifact?.sha256 === managedBootstrap.sha256 &&
+        guide.artifact?.url === managedBootstrap.url ? guide.entry_url : null;
       controls();
     }
     return guide;
@@ -172,7 +190,8 @@ async function loadGuide(signal) {
 function controls() {
   const managed = selectedProfile() === MANAGED_PROFILE;
   const bootstrapReady = managed ? managedBootstrap : installer;
-  $('create-ticket').disabled = busy || access !== 'operator' || (!ticketAttempt && (!bootstrapReady || (managed && !$('pairing-request').value)));
+  const ready = !managed || (panelFirst ? entryUrl : $('pairing-request').value);
+  $('create-ticket').disabled = busy || access !== 'operator' || (!ticketAttempt && (!bootstrapReady || !ready));
   $('label').readOnly = busy || ticketAttempt !== null;
   $('enrollment-profile').disabled = busy || ticketAttempt !== null;
   $('managed-profile').disabled = !managedBootstrap;
@@ -191,7 +210,7 @@ function controls() {
   if (enhanced && managed && !ticketAttempt && (!selection?.identity || !selectionOptions)) $('create-ticket').disabled = true;
   $('enrollment-profile').hidden = enhanced;
   $('managed-domain').hidden ||= enhanced;
-  $('pairing-request').hidden ||= (enhanced && (!managed || Boolean(ticketAttempt)));
+  $('pairing-request').hidden ||= (enhanced && (!managed || panelFirst || Boolean(ticketAttempt)));
   $('label').hidden = Boolean(existing);
   $('label').required = !existing;
   $('label').setAttribute('aria-label', t('label'));
@@ -199,14 +218,20 @@ function controls() {
   if (deliveryProfile === MANAGED_PROFILE && !snapshotStale &&
     (progress?.replaced || (progress?.state && progress.state !== 'ISSUED'))) clearDelivery();
   if (deliveryProfile === MANAGED_PROFILE) {
-    text('delivery-title', t('claim'));
-    text('root-help', t('pairingHelp'));
+    text('delivery-title', t(deliveryEntry ? 'enterCode' : 'claim'));
+    text('root-help', t(deliveryEntry ? 'enterHelp' : 'pairingHelp'));
   } else {
     text('delivery-title', t('delivery'));
   }
   mount.update?.(access === 'operator' ? {
     lang, epoch, open, busy, managed, existing, retry: Boolean(ticketAttempt),
     editing, selectionOptions, selection, selectionNotice, progress, saveSelection,
+    panelFirst, entryUrl, deliveryEntry,
+    switchMethod: direct => {
+      if (target || busy || ticketAttempt) return;
+      panelFirst = direct; $('pairing-request').value = ''; render();
+      if (!direct) void refresh();
+    },
     lockedPlan: !editing && Boolean(target?.enrollment?.selection),
     select: value => { selection = value; selectionNotice = ''; controls(); },
     configure: () => openEnrollment(progress.node, true),
@@ -219,6 +244,8 @@ function controls() {
     },
     choose: full => {
       $('enrollment-profile').value = full ? MANAGED_PROFILE : '';
+      panelFirst = full;
+      if (!full) entryUrl = null;
       $('pairing-request').value = ''; render();
     },
     refresh,
@@ -266,13 +293,14 @@ async function api(path, method = 'GET', body, signal = session.signal) {
   return data;
 }
 let deliveryProfile = null;
-function clearDelivery() { deliveryProfile = null; $('delivery').hidden = true; for (const id of ['short-code','delivery-node','expires','command','enrollment-domain']) text(id,''); }
+function clearDelivery() { deliveryEntry = null; deliveryProfile = null; $('delivery').hidden = true; for (const id of ['short-code','delivery-node','expires','command','enrollment-domain']) text(id,''); }
 function disconnect(status = authMode === 'cloudflare_access' ? FIRST_USE.DISCONNECTED : FIRST_USE.TOKEN_REQUIRED) {
   epoch++; session.abort(); session = new AbortController(); clearTimeout(timer);
   token = ''; access = null; authMode = null; installer = null; managedBootstrap = null; nodeOrigin = '';
   rows = []; requests = []; receivedAt = null; busy = false;
   enrollmentOpen = false; target = null; pairingFailed = false;
   selectionOptions = null; selection = null; tracking = null; editing = false; selectionNotice = ''; snapshotStale = false;
+  panelFirst = false; entryUrl = null;
   $('token').value = ''; loginStatus = status;
   clearDelivery(); feedback(''); renderLogin(); render();
 }
@@ -289,7 +317,8 @@ async function refresh() {
   const e = epoch, seq = ++refreshSequence;
   try {
     const inventory = api('/v0/nodes');
-    const pairing = managedBootstrap && access === 'operator'
+    const pairingVisible = !$('enrollment').update || (enrollmentOpen && !editing && !panelFirst && selectedProfile() === MANAGED_PROFILE);
+    const pairing = pairingVisible && managedBootstrap && access === 'operator'
       ? api('/v0/managed-enrollment-requests').catch(error => {
         if (e === epoch) handleSessionFailure(error);
         return null;
@@ -344,14 +373,16 @@ async function makeTicket(node, upgrade = false) {
   if (access !== 'operator' || busy || (node && ticketAttempt)) return;
   const managed = upgrade || (node ? node.enrollment?.profile : selectedProfile()) === MANAGED_PROFILE;
   const requestId = $('pairing-request').value;
+  const direct = managed && !node && panelFirst;
   if (managed && $('enrollment').update && !ticketAttempt && (!selection?.identity || !selectionOptions)) return;
-  if (!ticketAttempt && !(managed ? managedBootstrap && requestId : installer)) return;
+  if (!ticketAttempt && !(managed ? managedBootstrap && (direct ? entryUrl : requestId) : installer)) return;
   if (node && !confirm(t(upgrade ? 'managedUpgradeConfirm' : managed ? 'managedReplace' : 'replaceConfirm'))) return;
   const e = epoch; busy = true; controls(); clearDelivery();
   try {
     if ((!node || managed) && !ticketAttempt) saveTicketAttempt({
       ...(node ? { node_uid: node.node_uid } : { label: $('label').value.trim() }), attempt_id: crypto.randomUUID(),
-      ...(managed ? { profile: MANAGED_PROFILE, request_id: requestId, ...(selection ? { selection } : {}) } : {}),
+      ...(managed ? { profile: MANAGED_PROFILE, ...(direct ? { mode: 'panel_first' } : { request_id: requestId }),
+        ...(selection ? { selection } : {}) } : {}),
     });
     const request = ticketAttempt ?? { node_uid: node.node_uid, restore: true };
     const data = await api('/v0/enrollment-tickets','POST',request);
@@ -369,9 +400,10 @@ async function makeTicket(node, upgrade = false) {
     for (const id of ['command', 'copy-command']) $(id).hidden = deliveredManaged;
     for (const id of ['domain-label', 'enrollment-domain']) $(id).hidden = !deliveredManaged;
     deliveryProfile = data.ticket.profile;
+    deliveryEntry = deliveredManaged && request.mode === 'panel_first' ? (entryUrl ?? entryForOrigin()) : null;
     if (deliveredManaged) watchEnrollment(data.ticket);
     else tracking = null;
-    text('root-help', t(deliveryProfile === MANAGED_PROFILE ? 'managedRoot' : 'root'));
+    text('root-help', t(deliveryEntry ? 'enterHelp' : deliveryProfile === MANAGED_PROFILE ? 'managedRoot' : 'root'));
     $('delivery').hidden = false;
     target = null; enrollmentOpen = false;
     $('delivery').scrollIntoView?.({ block: 'nearest' });

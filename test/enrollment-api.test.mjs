@@ -168,6 +168,43 @@ test('operator may add preferences to an old claimed UID, never promote or repla
   assert.deepEqual(nodes[0].enrollment.selection, selection);
 });
 
+test('panel-first entry is node-only, bound to a new identity and a single-use short code', async () => {
+  const {call, send, store, operator, reader} = fixture();
+  const guide = await call(guidePath, 200);
+  assert.equal(guide.entry_url, node + '/enroll.sh');
+  const entry = await send(guide.entry_url);
+  assert.equal(entry.status, 200);
+  assert.equal(entry.headers.get('cache-control'), 'no-store');
+  const source = await entry.text();
+  assert.ok(source.startsWith('#!/bin/sh'));
+  for (const key of [guide.client.url, guide.client.sha256, guide.artifact.sha256, '--panel-first']) assert.ok(source.includes(key));
+  assert.ok(!source.includes(operator));
+  assert.notEqual((await send(panel + '/enroll.sh')).status, 200);
+  const issue = '/v0/enrollment-tickets', claim = '/v1/managed-enrollment/claim';
+  const intent = {mode:'panel_first', label:'new server', attempt_id:randomUUID(), profile:guide.profile,
+    selection:{identity:'cloud',components:guide.selection_options.defaults}};
+  await call(issue, 403, intent, reader);
+  const first = await call(issue, 201, intent);
+  assert.match(first.short_code, /^[0-9A-Z]{4}-[0-9A-Z]{6}$/);
+  assert.equal((await call(issue, 200, intent)).short_code, null);
+  assert.equal((await call('/v0/managed-enrollment-requests', 200)).requests.length, 0);
+  const proof = {short_code:first.short_code, bootstrap_sha256:guide.artifact.sha256};
+  await call(claim, 409, {...proof,bootstrap_sha256:digest('stale')});
+  const bound = await call(claim, 200, proof);
+  assert.equal(bound.node_uid,first.ticket.node_uid);
+  await call(claim,409,proof);
+  const {readManagedPanelDecision} = await import('../src/control-plane/presence.js');
+  assert.equal(readManagedPanelDecision(store.get('ghostfleet-state'),bound.node_uid,first.ticket.ticket_id,proof.bootstrap_sha256).ok,false);
+  const another = await call(issue,201,{...intent,attempt_id:randomUUID()});
+  const wrong = another.short_code.slice(0,-1) + (another.short_code.endsWith('0')?'1':'0');
+  for(let i=0;i<5;i++) await call(claim,403,{...proof,short_code:wrong});
+  await call(claim,409,{...proof,short_code:another.short_code});
+  assert.equal((await call('/v0/nodes',200)).nodes[1].enrollment.ticket_state,'LOCKED');
+  const illegal = await send(panel+issue,{method:'POST',headers:{authorization:'Bearer '+operator,'content-type':'application/json'},
+    body:JSON.stringify({...intent, attempt_id:randomUUID(),node_uid:bound.node_uid})});
+  assert.equal(illegal.status,400);
+});
+
 test('changing the release between pairing and issuance requires a fresh request', async () => {
   const {env, call, assets} = fixture();
   const request_id = digest(secret());

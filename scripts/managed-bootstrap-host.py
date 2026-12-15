@@ -50,6 +50,12 @@ def read_proof(raw):
         proof = json.loads(raw)
     except (UnicodeError, ValueError):
         raise heartbeat.ClientError('INVALID_MANAGED_PAIRING_PROOF') from None
+    if isinstance(proof, dict) and set(proof) == {'bootstrap_sha256', 'short_code'}:
+        if (isinstance(proof['bootstrap_sha256'], str) and PAIR.fullmatch(proof['bootstrap_sha256'])
+                and isinstance(proof['short_code'], str)
+                and re.fullmatch(r'[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{6}', proof['short_code'])):
+            return proof
+        raise heartbeat.ClientError('INVALID_MANAGED_PAIRING_PROOF')
     if not isinstance(proof, dict) or set(proof) != PROOF_FIELDS or any(not isinstance(v, str) for v in proof.values()):
         raise heartbeat.ClientError('INVALID_MANAGED_PAIRING_PROOF')
     if not PAIR.fullmatch(proof['request_id']) or not PAIR.fullmatch(proof['request_secret']) or not CODE.fullmatch(proof['short_code']):
@@ -65,6 +71,8 @@ def install(origin, raw, reporter_source):
     proof = read_proof(raw)
     existing = heartbeat.load_config(heartbeat.CONFIG) if heartbeat.CONFIG.exists() else None
     if existing:
+        if 'bootstrap_sha256' in proof:
+            raise heartbeat.ClientError('ALREADY_REGISTERED_CONFIGURE_IN_PANEL')
         if existing['origin'] != approved_origin:
             raise heartbeat.ClientError('EXISTING_REPORTER_ORIGIN_MISMATCH')
         proof['expected_node_uid'] = existing['node_uid']

@@ -31,6 +31,7 @@ function checkedSelection(value) {
 }
 const PAIR = /^[0-9a-f]{64}$/;
 const SHORT_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const randomCode = size => Array.from({length:size}, () => SHORT_CODE_ALPHABET[randomInt(32)]).join('');
 const TICKET_TTL_MS = 600_000;
 const MAX_PAIRING_REQUESTS = 128;
 const own = (o, k) => o && Object.hasOwn(o, k);
@@ -114,7 +115,8 @@ export function readManagedPanelDecision(state, nodeUid, ticketId, bootstrapSha)
       typeof bootstrapSha !== 'string' || !/^[0-9a-f]{64}$/.test(bootstrapSha)) return denied;
   const node = state.nodes?.[nodeUid];
   const ticket = state.managed_enrollment_tickets?.[ticketId];
-  if (node?.managed_enrollment?.claimed_ticket_id !== ticketId || !node.reporting?.digest || node.reporting.revoked_at ||
+  // A first-use code is sufficient for reporting only, never for provider authority.
+  if (ticket?.mode === 'panel_first' || node?.managed_enrollment?.claimed_ticket_id !== ticketId || !node.reporting?.digest || node.reporting.revoked_at ||
       ticket?.node_uid !== nodeUid || ticket.state !== 'CONSUMED' || ticket.profile !== MANAGED_PROFILE ||
       ticket.bootstrap_sha256 !== bootstrapSha || !ticket.claimed_at || node.reporting?.registered_at !== ticket.claimed_at) return denied;
   const issued = Date.parse(ticket.created_at), claimed = Date.parse(ticket.claimed_at), deadline = Date.parse(ticket.expires_at);
@@ -184,7 +186,7 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ expires_at }, true, 201);
     }
     if (method === 'POST' && path === '/v0/enrollment-tickets') {
-      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore', 'selection'], []);
+      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore', 'selection', 'mode'], []);
       const managed = body.profile === MANAGED_PROFILE;
       if (own(body, 'selection') && !managed) reject('INVALID_SELECTION');
       const selection = own(body, 'selection') ? checkedSelection(body.selection) : undefined;
@@ -192,7 +194,11 @@ export function dispatch(input, state, now = Date.now()) {
       if (own(body, 'restore') && (!restoring || !body.node_uid || managed ||
           own(body, 'label') || own(body, 'attempt_id'))) reject('INVALID_RESTORE_REQUEST');
       if (own(body, 'profile') && !managed) reject('INVALID_ENROLLMENT_PROFILE');
-      if (managed ? typeof body.request_id !== 'string' || !PAIR.test(body.request_id) : own(body, 'request_id')) {
+      const direct = body.mode === 'panel_first';
+      if (own(body, 'mode') && (!direct || !managed || own(body, 'node_uid') || !selection || own(body, 'request_id'))) {
+        reject('INVALID_ENROLLMENT_MODE');
+      }
+      if (managed && !direct ? typeof body.request_id !== 'string' || !PAIR.test(body.request_id) : own(body, 'request_id')) {
         reject('ENROLLMENT_REQUEST_INVALID');
       }
       if (body.node_uid !== undefined && (typeof body.node_uid !== 'string' || !UID.test(body.node_uid))) reject('INVALID_NODE_UID');
@@ -212,7 +218,7 @@ export function dispatch(input, state, now = Date.now()) {
           const priorManaged = prior.profile === MANAGED_PROFILE;
           const delivery = (priorManaged ? managedDelivery : ticketDelivery)(prior, null);
           if (priorManaged !== managed || prior.attempt_label !== label || prior.attempt_node_uid !== body.node_uid ||
-              prior.request_id !== body.request_id || JSON.stringify(prior.selection) !== JSON.stringify(selection)) {
+              prior.mode !== body.mode || prior.request_id !== body.request_id || JSON.stringify(prior.selection) !== JSON.stringify(selection)) {
             return { status: 409, dirty: false, data: {
               ok: false, error: 'ENROLLMENT_ATTEMPT_CONFLICT', ...delivery,
             } };
@@ -229,19 +235,30 @@ export function dispatch(input, state, now = Date.now()) {
       if (selection && existing?.managed_enrollment?.selection &&
           JSON.stringify(selection) !== JSON.stringify(existing.managed_enrollment.selection)) reject('SELECTION_CONFLICT', 409);
       const pairing = managed ? state.managed_enrollment_requests?.[body.request_id] : null;
-      if (managed && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
+      if (managed && !direct && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
         reject('ENROLLMENT_REQUEST_UNAVAILABLE', 409);
       }
-      if (managed && pairing.bootstrap_sha256 !== managedBootstrapSha) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
+      if (pairing && pairing.bootstrap_sha256 !== managedBootstrapSha) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
       const ticketId = 'ticket-' + randomUUID();
-      const code = managed ? Array.from({ length: 6 }, () => SHORT_CODE_ALPHABET[randomInt(SHORT_CODE_ALPHABET.length)]).join('')
+      // Unique public locator, separate from the six characters subject to the five-attempt limit.
+      let locator;
+      if (direct) {
+        const used = new Set(Object.values(state.managed_enrollment_tickets ?? {}).map(t => t.locator));
+        for (let i = 0; i < 16 && !locator; i++) {
+          const candidate = randomCode(4);
+          if (!used.has(candidate)) locator = candidate;
+        }
+        if (!locator) reject('SHORT_CODE_CAPACITY', 503);
+      }
+      const code = managed ? randomCode(6)
         : String(randomInt(100_000_000)).padStart(8, '0');
       const ticket = { ticket_id: ticketId, node_uid: uid, code_digest: digest(code),
         state: 'ISSUED', created_at: iso(now), expires_at: iso(now + TICKET_TTL_MS), failed_claims: 0,
         ...(restoring ? { restore: true } : {}),
         ...(attempt ? { attempt_id: attempt, attempt_label: label } : {}),
         ...(selection ? { selection } : {}),
-        ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha, request_id: body.request_id,
+        ...(direct ? { mode: 'panel_first', locator } : {}),
+        ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha, ...(direct ? {} : { request_id: body.request_id }),
           ...(body.node_uid ? { attempt_node_uid: body.node_uid } : {}) } : {}) };
       state.nodes ??= {};
       // An older Worker only sees the reporter tickets, including during rollback.
@@ -261,7 +278,7 @@ export function dispatch(input, state, now = Date.now()) {
           ...(selection && !existing?.managed_enrollment?.selection ? { selection, revision: 1 } : {}) } } : {}) };
       tickets[ticketId] = ticket;
       if (pairing) { pairing.ticket_id = ticketId; pairing.expires_at = ticket.expires_at; }
-      return ok(deliver(ticket, code), true, 201);
+      return ok(deliver(ticket, direct ? locator + '-' + code : code), true, 201);
     }
     let match = /^\/v0\/enrollment-tickets\/([^/]+)\/revoke$/.exec(path);
     if (method === 'POST' && match) {
@@ -286,13 +303,23 @@ export function dispatch(input, state, now = Date.now()) {
     match = /^\/v1\/enrollment-tickets\/([^/]+)\/claim$/.exec(path);
     const managedClaim = path === '/v1/managed-enrollment/claim';
     if (method === 'POST' && (match || managedClaim)) {
-      shape(body, managedClaim ? ['short_code', 'request_id', 'request_secret', 'expected_node_uid'] : ['short_code', 'expected_node_uid', 'restore'],
+      const direct = managedClaim && own(body, 'bootstrap_sha256');
+      if (direct) shape(body, ['short_code', 'bootstrap_sha256']);
+      else shape(body, managedClaim ? ['short_code', 'request_id', 'request_secret', 'expected_node_uid'] : ['short_code', 'expected_node_uid', 'restore'],
         managedClaim ? ['short_code', 'request_id', 'request_secret'] : ['short_code']);
       if (own(body, 'restore') && (body.restore !== true || !body.expected_node_uid)) reject('INVALID_RESTORE_REQUEST');
       if (body.expected_node_uid !== undefined &&
           (typeof body.expected_node_uid !== 'string' || !UID.test(body.expected_node_uid))) reject('INVALID_NODE_UID');
       let t;
-      if (managedClaim) {
+      if (direct) {
+        if (typeof body.short_code !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{6}$/i.test(body.short_code)) {
+          reject('TICKET_CODE_INVALID', 403);
+        }
+        const locator = body.short_code.slice(0, 4).toUpperCase();
+        t = Object.values(state.managed_enrollment_tickets ?? {}).find(x => x.mode === 'panel_first' && x.locator === locator);
+        if (!t) reject('TICKET_CODE_INVALID', 403);
+        if (body.bootstrap_sha256 !== t.bootstrap_sha256) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
+      } else if (managedClaim) {
         if (typeof body.request_id !== 'string' || typeof body.request_secret !== 'string' ||
             !PAIR.test(body.request_id) || !PAIR.test(body.request_secret) ||
             !equalDigest(body.request_secret, body.request_id)) reject('ENROLLMENT_REQUEST_INVALID', 403);
@@ -306,7 +333,7 @@ export function dispatch(input, state, now = Date.now()) {
       if (t.state !== 'ISSUED') reject('TICKET_NOT_CLAIMABLE', 409);
       if (Date.parse(t.expires_at) <= now) { t.state = 'EXPIRED'; t.code_digest = null; reject('TICKET_EXPIRED', 410, true); }
       if (managedClaim && (!managedBootstrapSha || managedBootstrapSha !== t.bootstrap_sha256)) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
-      const candidate = typeof body.short_code === 'string' ? body.short_code : '';
+      const candidate = direct ? body.short_code.slice(5) : typeof body.short_code === 'string' ? body.short_code : '';
       const code = managedClaim && /^[A-Za-z0-9]{6}$/.test(candidate) ? candidate.toUpperCase() : candidate;
       const valid = managedClaim ? code.length === 6 && [...code].every(char => SHORT_CODE_ALPHABET.includes(char)) : /^[0-9]{8}$/.test(code);
       if (!valid || !equalDigest(code, t.code_digest)) {

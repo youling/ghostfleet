@@ -27,7 +27,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4000);
   const state = {}, errors = [], writes = [], guides = [];
-  let unpublished = false, loseReceipt = false;
+  let unpublished = false, loseReceipt = false, pairReads = 0;
   page.on('pageerror', err => errors.push(err.message));
   page.on('dialog', dialog => dialog.accept());
   await page.addInitScript(() => {
@@ -35,6 +35,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   });
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
+    if (url.pathname === '/v0/managed-enrollment-requests') pairReads++;
     if (url.origin !== panel) { errors.push(url.origin); return route.abort(); }
     if (!url.pathname.startsWith('/v0/')) {
       const file = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -65,8 +66,13 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await page.goto(panel);
   await login(env.GHOSTFLEET_OPERATOR_TOKEN);
   await click('添加节点');
-  await click('复制引导命令');
-  assert.equal(await page.evaluate(() => window.copied), guides[0].command);
+  await click('复制短命令');
+  const entry = env.GHOSTFLEET_NODE_ORIGIN + '/enroll.sh';
+  assert.equal(guides[0].entry_url, entry);
+  assert.equal(await page.evaluate(() => window.copied), 'wget -O enroll.sh ' + entry + ' && sh enroll.sh');
+  assert.equal(await page.locator('#pairing-request').isVisible(), false);
+  assert.equal(await page.locator('#enrollment').textContent().then(text => text.includes(guides[0].command)), false);
+  assert.equal(pairReads, 0);
   assert.equal(await page.locator('#create-ticket').isEnabled(), false);
   assert.equal(writes.length, 0);
   for (const width of [1440, 820, 390]) {
@@ -77,10 +83,6 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   function target(path, body) {
     return dispatch({ method: 'POST', path: '/v1/managed-enrollment/' + path, body, managedBootstrapSha: sha(asset) }, state);
   }
-  const request_secret = randomBytes(32).toString('hex'), request_id = sha(request_secret);
-  assert.equal(target('requests', { request_id }).status, 201);
-  await click('刷新请求');
-  await page.selectOption('#pairing-request', request_id);
   await page.fill('#label', 'Synthetic server');
   assert.equal(await page.locator('#create-ticket').isEnabled(), false);
   const choice = key => page.locator('.gf-selection input[value="' + key + '"]');
@@ -94,18 +96,25 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('签发短码');
   await page.locator('#short-code').waitFor();
   assert.equal(writes[0].profile, 'FULL_MANAGED_LOWER_NODE');
-  assert.equal(writes[0].request_id, request_id);
+  assert.equal(writes[0].mode, 'panel_first');
+  assert.equal('request_id' in writes[0], false);
+  assert.equal(pairReads, 0);
   assert.deepEqual(writes[0].selection, {
     identity: 'compute', components: ['reporter', 'ssh', 'tailscale', 'auto_update', 'k3s_agent'],
   });
   const short_code = await page.textContent('#short-code');
-  assert.equal(short_code.length, 6);
+  assert.match(short_code, /^[A-Z0-9]{4}-[A-Z0-9]{6}$/);
+  await click('改用 curl');
+  await click('复制短命令');
+  assert.equal(await page.evaluate(() => window.copied), 'curl -fsS ' + entry + ' -o enroll.sh && sh enroll.sh');
+  assert.match(await page.textContent('#root-help'), /域名会自动带入/);
   const progress = page.locator('#pair-progress');
   await progress.getByText(/等待目标机领取/).waitFor();
   assert.equal((await progress.textContent()).includes(short_code), false);
-  const claimed = target('claim', { request_id, request_secret, short_code });
+  const claim = { short_code, bootstrap_sha256: guides[0].artifact.sha256 };
+  const claimed = target('claim', claim);
   assert.equal(claimed.status, 200);
-  assert.equal(target('claim', { request_id, request_secret, short_code }).data.ok, false);
+  assert.equal(target('claim', claim).data.ok, false);
   await click('刷新');
   await progress.getByText(/已领取/).waitFor();
   assert.equal(await page.textContent('#short-code'), '');
@@ -148,12 +157,17 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   assert.equal(state.nodes[uid].managed_enrollment.selection.identity, 'cloud');
   await click('关闭');
   await click('重发票据');
+  await click('复制引导命令');
+  assert.equal(await page.evaluate(() => window.copied), guides[0].command);
+  assert.equal(await page.locator('.gf-short').count(), 0);
   assert.equal(target('requests', { request_id: sha('second') }).status, 201);
   await click('刷新请求');
   await page.selectOption('#pairing-request', sha('second'));
   await click('签发短码');
   await page.locator('#short-code').waitFor();
   assert.equal(writes.at(-1).node_uid, Object.keys(state.nodes)[0]);
+  assert.equal(writes.at(-1).request_id, sha('second'));
+  assert.equal('mode' in writes.at(-1), false);
   assert.equal(writes.at(-1).selection.identity, 'cloud');
   assert.equal(Object.keys(state.nodes).length, 1);
   await click('清除此材料');
@@ -166,6 +180,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
     managedBootstrapSha: sha('superseded bootstrap'),
   }, state).status, 201);
   await click('添加节点');
+  await click('高级方式 · 先在目标机配对');
   await click('刷新请求');
   await page.selectOption('#pairing-request', staleId);
   await page.fill('#label', 'Stale');
@@ -179,10 +194,6 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   // Lose a committed response, reload and explicitly reconcile the exact body.
   await click('添加节点');
   await choice('server').check();
-  const retryId = sha('lost receipt');
-  assert.equal(target('requests', { request_id: retryId }).status, 201);
-  await click('刷新请求');
-  await page.selectOption('#pairing-request', retryId);
   await page.fill('#label', 'Recoverable');
   loseReceipt = true;
   await click('签发短码');
@@ -194,6 +205,8 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('核对票据');
   await progress.getByText(/等待目标机领取/).waitFor();
   assert.deepEqual(writes.at(-1), lost);
+  assert.equal(lost.mode, 'panel_first');
+  assert.equal('request_id' in lost, false);
   assert.equal(lost.selection.identity, 'server');
   assert.equal(Object.keys(state.nodes).length, 2);
   assert.equal(await page.textContent('#short-code'), '');

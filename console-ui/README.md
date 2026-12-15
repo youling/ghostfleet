@@ -1,8 +1,22 @@
 # Console enrollment / 控制台首次纳管
 
-这是同一 Console 的构建源码。唯一运行入口仍是 `console/index.html`。操作员点击“添加节点”进入完全纳管引导，另选“仅心跳”才会使用原有上报器安装流程。配对后核对终端显示的请求末 12 位，在原终端输入短码。主机与上报器阶段不证明 SSH 或网络接入已通过。
+这是同一 Console 的构建源码。唯一运行入口仍是 `console/index.html`。新建节点时，操作员点“添加节点”，选择下位机身份和期望组件，填写名称后直接签发短码。默认流程不需要预先在目标机发起配对。面板在签发前后均提供同一条短命令。
 
-This source builds the enrollment section of the existing Console. Add node starts the managed flow. Heartbeat-only installation is explicit. Match the last 12 characters on the target, then type the one-time code in that terminal. Host and reporter evidence does not establish SSH or network access.
+The existing Console uses panel-first enrollment by default. Choose **Add node**, select the identity and desired components, enter a name and issue the code. No prior request from the target is required. The same short command is available before and after issue.
+
+在目标机的 Linux root 交互终端运行面板显示的命令，域名自动带入，只按提示输入一次性短码 `XXXX-XXXXXX`。复制的命令不含短码。请在不含同名文件的目录执行。以下示例使用保留域名，实际命令以当前受保护面板为准。
+
+Run the command from the protected panel in an interactive Linux root terminal in a directory with no existing `enroll.sh`. The domain is supplied automatically. Enter only the one-time code `XXXX-XXXXXX` at the prompt. The copied command contains no code. Examples use a reserved domain.
+
+```sh
+wget -O enroll.sh https://node.example.invalid/enroll.sh && sh enroll.sh
+# Alternative
+curl -fsS https://node.example.invalid/enroll.sh -o enroll.sh && sh enroll.sh
+```
+
+“高级方式”保留目标机先配对路径。已有节点重发或升级必须从原节点行操作，核对请求末 12 位，在原终端输入六位短码。旧部署未提供短入口时可继续用高级方式。仅心跳安装需单独选择。签发结果不明时点“核对票据”，沿用原请求，不重复建节点。
+
+Advanced pairing retains the target-first flow. For reissue or upgrade use the existing node row, match the final 12 request characters and enter the six-character code in that terminal. Advanced pairing also works with deployments lacking the short entry. Heartbeat-only installation remains explicit. If the response was lost, **Check ticket** reconciles the original request without duplicating the node.
 
 ## Identity and progress / 身份与进度
 

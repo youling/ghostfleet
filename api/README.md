@@ -2,6 +2,12 @@
 
 [OpenAPI 3.1](enrollment.openapi.yaml) · [Operator client](operator.mjs) · [Console](../console-ui/README.md) · [Release](../docs/PRESENCE.md)
 
+## 面板先签码 / Panel first
+
+新下位机默认先在面板选名称、身份和组件，签发后在目标机可信 root 工作目录下载并运行 `guide.entry_url` 所指的 HTTPS 脚本。脚本绑定部署域名，校验客户端和引导文件，只要求输入一次分组短码。前四位定位票据，后六位验证，每张票据十分钟有效，五次错误后锁定。首次下载依赖可信 HTTPS 来源。不得在共享可写目录运行。已注册节点使用配置入口，不运行新机脚本。
+
+For a fresh node, call `issueEnrollmentTicket({mode:'panel_first', label, selection, attempt_id:crypto.randomUUID()})`. Keep this intent for retries. Run the HTTPS entry from a trusted operator directory using Linux, a root TTY, systemd, Python 3.10+ and trusted CAs. Enter the grouped code once. Its first four characters locate the ticket and the final six verify it. Five failures lock the ticket. Expiry is ten minutes. The initial HTTPS download is the trust anchor. This mode cannot rebind an existing identity or authorize providers. The device-first procedure below remains available for advanced pairing.
+
 ## 节点选择与回执 / Selection and status
 
 签发前选云服务器、通用服务器或计算下位机。目标配置来自 `selection_options`。必选上报器、SSH 和 Tailscale，Cloudflare 与自动更新默认勾选，K3s Agent 仅限计算下位机。既有已领取节点可用 `setEnrollmentSelection(node_uid, selection, revision)` 补选，无需重发。冲突后重新读取节点。选择不授予控制权，也不安装组件。按本次票据与领取时间核对新心跳。短码输入时可见，终端录屏和旁观者可看到它。不要转发短码。

@@ -8,6 +8,11 @@ import './enrollment.css';
 
 const labels = {
   zh: {
+    advanced: '高级方式 · 先在目标机配对', direct: '返回面板先签码',
+    before: '先填写节点名称并签发短码。再在目标机的 Linux root 终端运行下列命令。',
+    after: '在目标机的 Linux root 终端运行下列命令。',
+    automatic: '域名自动带入，只需按提示输入短码。', alternative: '改用 curl', primary: '改用 wget',
+    copyShort: '复制短命令', manualShort: '请手动复制整条命令。', legacy: '此版本未提供短命令，请使用高级配对方式。',
     ambiguous: '已隐藏末 12 位重复的请求，请在目标机重新发起配对。',
     start: '添加节点', intro: '从全新服务器开始，或接入已有上报器。', close: '关闭',
     managed: '完全纳管下位机', heartbeat: '仅心跳', existing: '更新已有节点',
@@ -24,6 +29,11 @@ const labels = {
     refresh: '刷新请求', empty: '请求每 30 秒刷新。若已过期，请在目标机重新发起配对。',
   },
   en: {
+    advanced: 'Advanced · Pair on target first', direct: 'Return to panel-first enrollment',
+    before: 'Enter a node name and issue a code first. Then run this command in a Linux root terminal on the target.',
+    after: 'Run this command in a Linux root terminal on the target.',
+    automatic: 'The domain is supplied automatically. Enter only the code when prompted.', alternative: 'Use curl', primary: 'Use wget',
+    copyShort: 'Copy short command', manualShort: 'Copy the full command manually.', legacy: 'Short entry unavailable. Use advanced pairing.',
     ambiguous: 'Requests with matching suffixes were hidden. Restart pairing on the target.',
     start: 'Add node', intro: 'Start with a new server or connect a reporter.', close: 'Close',
     managed: 'Fully managed lower node', heartbeat: 'Heartbeat only', existing: 'Update existing node',
@@ -44,6 +54,26 @@ const labels = {
 function StatusMark({ tone, children }) {
   const Icon = tone === 'error' ? CircleAlert : tone === 'ready' ? Check : Clock3;
   return <span className="gf-mark" data-tone={tone} role="status"><Icon size={15} />{children}</span>;
+}
+
+function ShortEntry({ t, url, issued = false }) {
+  const [curl, setCurl] = useState(false);
+  const [notice, setNotice] = useState('');
+  const command = curl ? 'curl -fsS ' + url + ' -o enroll.sh && sh enroll.sh'
+    : 'wget -O enroll.sh ' + url + ' && sh enroll.sh';
+  async function copy() {
+    try { await navigator.clipboard.writeText(command); setNotice('copied'); }
+    catch { setNotice('manualShort'); }
+  }
+  return <article className="gf-short" data-slot="card">
+    <p>{issued ? t.after : t.before} {t.automatic}</p>
+    <pre dir="ltr">{command}</pre>
+    <div className="toolbar">
+      <Button variant="outline" onClick={copy}><Copy/>{notice === 'copied' ? t.copied : t.copyShort}</Button>
+      <Button variant="ghost" onClick={() => { setCurl(!curl); setNotice(''); }}>{curl ? t.primary : t.alternative}</Button>
+      {notice === 'manualShort' && <span role="status">{t.manualShort}</span>}
+    </div>
+  </article>;
 }
 
 function Guide({ t, model }) {
@@ -71,6 +101,8 @@ function Guide({ t, model }) {
     <Button variant="outline" onClick={() => guide.refetch()}>{t.retry}</Button>
   </>;
   const { command, client, artifact } = guide.data;
+  if (model.panelFirst) return model.entryUrl && model.entryUrl === guide.data.entry_url
+    ? <ShortEntry t={t} url={model.entryUrl}/> : <StatusMark tone="error">{t.legacy}</StatusMark>;
   async function copyCommand() {
     try { await navigator.clipboard.writeText(command); setCopy('copied'); }
     catch { setCopy('manual'); }
@@ -91,7 +123,10 @@ function Guide({ t, model }) {
 function Enrollment({ model }) {
   const t = labels[model.lang];
   const { open, busy, existing, retry, managed, pending, selected, pairingFailed } = model;
-  if (!open && model.progress) return <Progress model={model}/>;
+  if (!open && model.progress) return <>
+    <Progress model={model}/>
+    {model.deliveryEntry && <ShortEntry t={t} url={model.deliveryEntry} issued/>}
+  </>;
   if (!open) return <div className="gf-launch">
     <Button onClick={model.start} disabled={busy} aria-expanded="false"><Plus/>{t.start}</Button>
     <span>{t.intro}</span>
@@ -109,7 +144,7 @@ function Enrollment({ model }) {
       </div>}
       {!managed ? <p>{model.hasInstaller ? t.heartbeatInfo : t.noInstaller}</p> : <>
         <Selection model={model}/>
-        <div className="gf-steps">
+        {model.panelFirst ? <Guide t={t} model={model}/> : <div className="gf-steps">
           <article data-slot="card"><h3>{t.first}</h3><Guide t={t} model={model}/></article>
           <article data-slot="card"><h3>{t.second}</h3>
             <p>{t.instructions}</p>
@@ -120,7 +155,10 @@ function Enrollment({ model }) {
             <p>{t.empty}</p>
             <Button variant="outline" disabled={busy} onClick={model.refresh}><RefreshCw/>{t.refresh}</Button>
           </article>
-        </div>
+        </div>}
+        {!existing && <Button variant="ghost" disabled={busy} onClick={() => model.switchMethod(!model.panelFirst)}>
+          {model.panelFirst ? t.advanced : t.direct}
+        </Button>}
       </>}
     </>}
   </section>;

@@ -1,5 +1,5 @@
 import { dispatch } from '../../control-plane/presence.js';
-import { prepare, json, managedBootstrap, enrollmentClient } from '../../control-plane/http.js';
+import { prepare, json, managedBootstrap, enrollmentClient, enrollmentEntry } from '../../control-plane/http.js';
 
 // Retain the original class, namespace name and snapshot key. Legacy nodes and
 // their lifecycle fields survive; obsolete command/helper routes are not mounted.
@@ -42,6 +42,7 @@ export default {
       if (!artifact) return denied('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
       return json({ ok: true, protocol: 'ghostfleet-managed-enrollment/v1', node_origin: node, artifact });
     }
+    if (isNode && request.method === 'GET' && u.pathname === '/enroll.sh') return enrollmentEntry(env);
     const nodeRoute = /^\/v1\/enrollment-tickets\/ticket-[0-9a-f-]+\/claim$/.test(u.pathname) ||
       ['/v1/managed-enrollment/requests', '/v1/managed-enrollment/claim'].includes(u.pathname) ||
       /^\/v1\/nodes\/node-[0-9a-f-]+\/heartbeat$/.test(u.pathname);
