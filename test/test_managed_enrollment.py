@@ -32,6 +32,7 @@ class EnrollmentTest(unittest.TestCase):
         calls = []
 
         def open_url(request, timeout):
+            self.assertEqual(request.get_header('User-agent'), 'GhostFleet-Enrollment/1.0')
             calls.append((request.full_url, request.data))
             body = io.BytesIO(files[request.full_url])
             body.status = 201 if request.data else 200
