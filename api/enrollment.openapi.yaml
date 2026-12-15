@@ -80,6 +80,7 @@ paths:
                 attempt_id: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'}
                 request_id: {$ref: '#/components/schemas/Digest'}
                 profile: {const: FULL_MANAGED_LOWER_NODE}
+                selection: {$ref: '#/components/schemas/Selection'}
                 label: {type: string, minLength: 1, maxLength: 80, pattern: '^(?!.*[\x00-\x1f\x7f]).*\S.*$'}
                 node_uid: {$ref: '#/components/schemas/Uid'}
       responses:
@@ -136,12 +137,57 @@ paths:
                         presence: {enum: [UNREGISTERED, REVOKED, PENDING, UNKNOWN, ONLINE, STALE, OFFLINE]}
                         enrollment:
                           type: object
-                          required: [profile, role, ticket_state, expires_at]
+                          required: [profile, role, ticket_state, expires_at, ticket_id, claimed_at, selection, revision]
                           properties:
                             profile: {const: FULL_MANAGED_LOWER_NODE}
                             role: {const: managed}
+                            ticket_id: {type: string}
+                            claimed_at: {type: [string, 'null'], format: date-time}
+                            revision: {type: integer, minimum: 0}
+                            selection:
+                              oneOf:
+                                - {type: 'null'}
+                                - {$ref: '#/components/schemas/Selection'}
                             ticket_state: {enum: [ISSUED, CONSUMED, EXPIRED, REVOKED, LOCKED]}
                             expires_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /v0/nodes/{node_uid}/enrollment-selection:
+    post:
+      operationId: setEnrollmentSelection
+      summary: Record desired components on a claimed node without a new ticket or credential change
+      description: Operator only. Requires a consumed current ticket and active registration. A stale conflicting edit returns 409. This never installs or grants anything.
+      parameters:
+        - in: path
+          name: node_uid
+          required: true
+          schema: {$ref: '#/components/schemas/Uid'}
+        - in: header
+          name: Origin
+          description: Required in Access mode.
+          schema: {type: string, format: uri}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [selection, revision]
+              properties:
+                selection: {$ref: '#/components/schemas/Selection'}
+                revision: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Current desired state and revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, selection, revision]
+                properties:
+                  ok: {const: true}
+                  selection: {$ref: '#/components/schemas/Selection'}
+                  revision: {type: integer, minimum: 1}
         default: {$ref: '#/components/responses/Failure'}
   /.well-known/ghostfleet-enrollment:
     servers: &nodeServers
@@ -284,15 +330,46 @@ components:
       properties:
         url: {type: string, format: uri}
         sha256: {$ref: '#/components/schemas/Digest'}
+    Component:
+      enum: [reporter, ssh, tailscale, cloudflare, auto_update, k3s_agent]
+    Selection:
+      type: object
+      additionalProperties: false
+      required: [identity, components]
+      properties:
+        identity: {enum: [cloud, server, compute]}
+        components:
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Component'}
+          allOf:
+            - contains: {const: reporter}
+            - contains: {const: ssh}
+            - contains: {const: tailscale}
+      if:
+        properties:
+          components: {contains: {const: k3s_agent}}
+      then:
+        properties:
+          identity: {const: compute}
+    SelectionOptions:
+      type: object
+      required: [identities, components, required, defaults]
+      properties:
+        identities: {type: array, items: {enum: [cloud, server, compute]}}
+        components: {type: array, items: {$ref: '#/components/schemas/Component'}}
+        required: {type: array, items: {$ref: '#/components/schemas/Component'}}
+        defaults: {type: array, items: {$ref: '#/components/schemas/Component'}}
     Guide:
       type: object
       additionalProperties: false
-      required: [ok, profile, stage, node_origin, requirements, command, client, artifact]
+      required: [ok, profile, stage, node_origin, requirements, command, client, artifact, selection_options]
       properties:
         ok: {const: true}
         profile: {const: FULL_MANAGED_LOWER_NODE}
         stage: {const: host-reporter}
         node_origin: {type: string, format: uri}
+        selection_options: {$ref: '#/components/schemas/SelectionOptions'}
         command: {type: string, minLength: 1}
         requirements: {type: array, items: {type: string}}
         client: {$ref: '#/components/schemas/Asset'}

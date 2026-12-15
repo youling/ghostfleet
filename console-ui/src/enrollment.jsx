@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Activity, Check, CircleAlert, Clock3, Copy, Plus, RefreshCw, Server, ShieldCheck, X } from 'lucide-react';
 import { Button } from './ui/button';
+import { Selection, Progress } from './selection';
 import './enrollment.css';
 
 const labels = {
@@ -90,22 +91,24 @@ function Guide({ t, model }) {
 function Enrollment({ model }) {
   const t = labels[model.lang];
   const { open, busy, existing, retry, managed, pending, selected, pairingFailed } = model;
+  if (!open && model.progress) return <Progress model={model}/>;
   if (!open) return <div className="gf-launch">
     <Button onClick={model.start} disabled={busy} aria-expanded="false"><Plus/>{t.start}</Button>
     <span>{t.intro}</span>
   </div>;
   return <section className="gf-flow">
     <div className="gf-heading">
-      <h2>{existing ? t.existing : t.start} {existing && <code>{existing}</code>}</h2>
+      <h2>{model.editing ? (model.lang === 'zh' ? '配置身份和组件' : 'Configure identity and components') :
+        existing ? t.existing : t.start} {existing && <code>{existing}</code>}</h2>
       {!retry && <Button variant="ghost" disabled={busy} onClick={model.close}><X/>{t.close}</Button>}
     </div>
-    {retry ? <StatusMark>{t.reconcile}</StatusMark> : <>
+    {model.editing ? <Selection model={model}/> : retry ? <StatusMark>{t.reconcile}</StatusMark> : <>
       {!existing && <div className="gf-options">
         <Button variant="outline" aria-pressed={managed} disabled={busy} onClick={() => model.choose(true)}><Server/>{t.managed}</Button>
         <Button variant="outline" aria-pressed={!managed} disabled={busy} onClick={() => model.choose(false)}><Activity/>{t.heartbeat}</Button>
       </div>}
       {!managed ? <p>{model.hasInstaller ? t.heartbeatInfo : t.noInstaller}</p> : <>
-        <p>{t.limited}</p>
+        <Selection model={model}/>
         <div className="gf-steps">
           <article data-slot="card"><h3>{t.first}</h3><Guide t={t} model={model}/></article>
           <article data-slot="card"><h3>{t.second}</h3>

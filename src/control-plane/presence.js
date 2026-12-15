@@ -11,6 +11,24 @@ const BOOT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATES = new Set(['active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'not_found', 'unknown']);
 const ROLES = ['ssh', 'cloudflared', 'tailscaled'];
 export const MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE';
+// A deployment preference is not a grant or evidence of installation.
+export const SELECTION_OPTIONS = {
+  identities: ['cloud', 'server', 'compute'],
+  components: ['reporter', 'ssh', 'tailscale', 'cloudflare', 'auto_update', 'k3s_agent'],
+  required: ['reporter', 'ssh', 'tailscale'],
+  defaults: ['reporter', 'ssh', 'tailscale', 'cloudflare', 'auto_update'],
+};
+
+function checkedSelection(value) {
+  const opts = SELECTION_OPTIONS;
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 ||
+      !opts.identities.includes(value.identity) || !Array.isArray(value.components) ||
+      new Set(value.components).size !== value.components.length ||
+      !value.components.every(c => opts.components.includes(c)) ||
+      !opts.required.every(c => value.components.includes(c)) ||
+      (value.components.includes('k3s_agent') && value.identity !== 'compute')) reject('INVALID_SELECTION');
+  return { identity: value.identity, components: opts.components.filter(c => value.components.includes(c)) };
+}
 const PAIR = /^[0-9a-f]{64}$/;
 const SHORT_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const TICKET_TTL_MS = 600_000;
@@ -83,7 +101,9 @@ function managedEnrollment(state, node, now) {
   const ticket = state.managed_enrollment_tickets?.[node.managed_enrollment?.ticket_id];
   if (!ticket) return {};
   const status = ticket.state === 'ISSUED' && Date.parse(ticket.expires_at) <= now ? 'EXPIRED' : ticket.state;
-  return { enrollment: { profile: MANAGED_PROFILE, role: 'managed', ticket_state: status, expires_at: ticket.expires_at } };
+  return { enrollment: { profile: MANAGED_PROFILE, role: 'managed', ticket_state: status, expires_at: ticket.expires_at,
+    ticket_id: ticket.ticket_id, claimed_at: ticket.claimed_at ?? null,
+    selection: node.managed_enrollment.selection ?? null, revision: node.managed_enrollment.revision ?? 0 } };
 }
 
 // Service-binding readback only. A successful reporter claim does not create
@@ -119,6 +139,25 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ nodes: Object.values(state.nodes ?? {}).map(n => ({ ...publicNode(n, now),
         ...managedEnrollment(state, n, now) })), received_at: iso(now) });
     }
+    const edit = /^\/v0\/nodes\/([^/]+)\/enrollment-selection$/.exec(path);
+    if (method === 'POST' && edit) {
+      shape(body, ['revision', 'selection']);
+      const node = nodeAt(state, edit[1]);
+      const current = node.managed_enrollment;
+      const ticket = state.managed_enrollment_tickets?.[current?.ticket_id];
+      if (ticket?.state !== 'CONSUMED' || ticket.node_uid !== node.node_uid ||
+          current.claimed_ticket_id !== ticket.ticket_id || !node.reporting?.digest || node.reporting.revoked_at) {
+        reject('SELECTION_NOT_READY', 409);
+      }
+      const selection = checkedSelection(body.selection);
+      if (!Number.isSafeInteger(body.revision) || body.revision < 0) reject('INVALID_SELECTION');
+      const revision = current.revision ?? 0;
+      if (JSON.stringify(selection) === JSON.stringify(current.selection)) return ok({ selection, revision });
+      if (body.revision !== revision) reject('SELECTION_CONFLICT', 409);
+      current.selection = selection;
+      current.revision = revision + 1;
+      return ok({ selection, revision: current.revision }, true);
+    }
     if (method === 'GET' && path === '/v0/managed-enrollment-requests') {
       if (access !== 'operator') reject('READ_ONLY_CREDENTIAL', 403);
       const requests = Object.entries(state.managed_enrollment_requests ?? {})
@@ -145,8 +184,10 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ expires_at }, true, 201);
     }
     if (method === 'POST' && path === '/v0/enrollment-tickets') {
-      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore'], []);
+      shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore', 'selection'], []);
       const managed = body.profile === MANAGED_PROFILE;
+      if (own(body, 'selection') && !managed) reject('INVALID_SELECTION');
+      const selection = own(body, 'selection') ? checkedSelection(body.selection) : undefined;
       const restoring = body.restore === true;
       if (own(body, 'restore') && (!restoring || !body.node_uid || managed ||
           own(body, 'label') || own(body, 'attempt_id'))) reject('INVALID_RESTORE_REQUEST');
@@ -171,7 +212,7 @@ export function dispatch(input, state, now = Date.now()) {
           const priorManaged = prior.profile === MANAGED_PROFILE;
           const delivery = (priorManaged ? managedDelivery : ticketDelivery)(prior, null);
           if (priorManaged !== managed || prior.attempt_label !== label || prior.attempt_node_uid !== body.node_uid ||
-              prior.request_id !== body.request_id) {
+              prior.request_id !== body.request_id || JSON.stringify(prior.selection) !== JSON.stringify(selection)) {
             return { status: 409, dirty: false, data: {
               ok: false, error: 'ENROLLMENT_ATTEMPT_CONFLICT', ...delivery,
             } };
@@ -185,6 +226,8 @@ export function dispatch(input, state, now = Date.now()) {
       const existing = body.node_uid ? nodeAt(state, uid) : null;
       if (existing?.managed_enrollment && !managed) reject('ENROLLMENT_PROFILE_CONFLICT', 409);
       if (managed && !managedBootstrapSha) reject('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
+      if (selection && existing?.managed_enrollment?.selection &&
+          JSON.stringify(selection) !== JSON.stringify(existing.managed_enrollment.selection)) reject('SELECTION_CONFLICT', 409);
       const pairing = managed ? state.managed_enrollment_requests?.[body.request_id] : null;
       if (managed && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
         reject('ENROLLMENT_REQUEST_UNAVAILABLE', 409);
@@ -197,6 +240,7 @@ export function dispatch(input, state, now = Date.now()) {
         state: 'ISSUED', created_at: iso(now), expires_at: iso(now + TICKET_TTL_MS), failed_claims: 0,
         ...(restoring ? { restore: true } : {}),
         ...(attempt ? { attempt_id: attempt, attempt_label: label } : {}),
+        ...(selection ? { selection } : {}),
         ...(managed ? { profile: MANAGED_PROFILE, bootstrap_sha256: managedBootstrapSha, request_id: body.request_id,
           ...(body.node_uid ? { attempt_node_uid: body.node_uid } : {}) } : {}) };
       state.nodes ??= {};
@@ -213,7 +257,8 @@ export function dispatch(input, state, now = Date.now()) {
         label: label ?? existing.label ?? existing.node_id,
         reporting: ((managed || restoring) && existing?.reporting) ||
           { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null },
-        ...(managed ? { managed_enrollment: { ...(existing?.managed_enrollment ?? {}), ticket_id: ticketId } } : {}) };
+        ...(managed ? { managed_enrollment: { ...(existing?.managed_enrollment ?? {}), ticket_id: ticketId,
+          ...(selection && !existing?.managed_enrollment?.selection ? { selection, revision: 1 } : {}) } } : {}) };
       tickets[ticketId] = ticket;
       if (pairing) { pairing.ticket_id = ticketId; pairing.expires_at = ticket.expires_at; }
       return ok(deliver(ticket, code), true, 201);

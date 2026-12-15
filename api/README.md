@@ -2,6 +2,12 @@
 
 [OpenAPI 3.1](enrollment.openapi.yaml) · [Operator client](operator.mjs) · [Console](../console-ui/README.md) · [Release](../docs/PRESENCE.md)
 
+## 节点选择与回执 / Selection and status
+
+签发前选云服务器、通用服务器或计算下位机。目标配置来自 `selection_options`。必选上报器、SSH 和 Tailscale，Cloudflare 与自动更新默认勾选，K3s Agent 仅限计算下位机。既有已领取节点可用 `setEnrollmentSelection(node_uid, selection, revision)` 补选，无需重发。冲突后重新读取节点。选择不授予控制权，也不安装组件。按本次票据与领取时间核对新心跳。短码输入时可见，终端录屏和旁观者可看到它。不要转发短码。
+
+Before issue, choose cloud, general server or compute and the desired components from `selection_options`. Reporter, SSH and Tailscale are required. Cloudflare and updates default on. Only compute may select K3s Agent. Existing claimed identities can set preferences with their current revision without reissuing. Reload on conflict. Selection confers no permissions and installs nothing. Match the current ticket and a report at or after its claim. Terminal input is visible to observers and recordings. Do not share the code.
+
 ## 操作员与目标机
 
 1. 在已认证的操作员面板选择「添加节点」→「完全纳管下位机」。在开发环境可运行 `node --test test/enrollment-api.test.mjs` 验证无界面路径。服务地址在规范中使用保留的示例域名，接入时分别配置面板与节点源。面板登录沿用实例的 Access 或 Bearer 模式。
@@ -24,7 +30,8 @@ const guide = await api.getManagedEnrollmentGuide();
 // Present guide.command on a trusted terminal. Wait for the target's matching ID.
 const pairs = await api.listManagedEnrollmentRequests();
 // An operator selects the complete ID after comparison. Preserve this intent for reconciliation.
-const intent = {label, request_id: selectedId, attempt_id: crypto.randomUUID()};
+const selection = {identity: 'cloud', components: guide.selection_options.defaults};
+const intent = {label, request_id: selectedId, attempt_id: crypto.randomUUID(), selection};
 const delivery = await api.issueEnrollmentTicket(intent);
 // Show delivery.short_code once via a private channel. A replay returns null.
 const node = (await api.listNodes()).find(item => item.node_uid === delivery.ticket.node_uid);

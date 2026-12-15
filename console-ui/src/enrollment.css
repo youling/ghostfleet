@@ -33,11 +33,28 @@
 .gf-mark {color:var(--amber);background:var(--amber-bg);font-size:13px;width:fit-content;padding:6px 10px;border-radius:6px;margin:10px 0}
 .gf-mark[data-tone=ready] {background:var(--green-bg);color:var(--green)}
 .gf-mark[data-tone=error] {background:var(--red-bg);color:var(--red)}
+.gf-selection {margin-bottom:18px}
+.gf-selection fieldset {min-width:0;margin:12px 0;border:0;padding:0}
+.gf-selection legend {padding:0;margin-bottom:6px;font-weight:600}
+.gf-choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.gf-choices label {cursor:pointer;display:flex;gap:8px;align-items:center;font-size:13px;min-height:44px;border:1px solid var(--border);border-radius:6px;padding:8px}
+.gf-choices label:has(input:checked) {background:var(--muted-surface);border-color:var(--input-line)}
+.gf-choices label:has(input:disabled) {cursor:default}
+.gf-choices small,.gf-progress li span {margin-left:auto;color:var(--muted-foreground)}
+.gf-choices input {margin:0;width:16px;height:16px;flex-shrink:0;accent-color:var(--primary)}
+.gf-progress ul {list-style:none;padding:0;margin:8px 0 12px}
+.gf-progress li {display:flex;gap:10px;padding:5px 0;font-size:13px}
+.gf-progress .gf-heading {margin-bottom:12px}
+.presence-page .node-enrollment-action {display:block;margin-top:6px;min-height:44px;padding:7px 10px;white-space:normal}
+.gf-progress .gf-mark {margin-bottom:0}
 #enroll-form {padding:16px 0;border-bottom:1px solid var(--line)}
 #delivery {margin:14px 0;scroll-margin-top:12px}
 #feedback:empty {display:none}
 #enrollment {scroll-margin-top:16px}
 @media(max-width:760px) {
+  .gf-choices {grid-template-columns:minmax(0,1fr)}
+  .gf-progress .toolbar {gap:2px}
+  .gf-progress .gf-button {padding-inline:8px}
   .gf-steps {grid-template-columns:minmax(0,1fr)}
   .gf-options .gf-button,#enroll-form>* {width:100%!important}
   .gf-launch {align-items:start;flex-direction:column}

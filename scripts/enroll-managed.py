@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Trusted target-side entry point for domain and short-code enrollment."""
-import getpass
 import hashlib
 import hmac
 import json
@@ -175,9 +174,13 @@ def main():
             domain = input('纳管域名 / Enrollment domain: ')
         else:
             raise EnrollmentError('INVALID_ARGUMENTS')
-        enroll(domain, lambda: getpass.getpass('短码 / Short code: '),
+        enroll(domain, lambda: input('短码（输入可见） / Short code (visible): '),
             lambda identifier: print('请在面板选择此配对请求 / Select this pairing request in the Panel: ' + identifier),
             trusted=trusted, expected_pin=pin)
+        print('设备已配对，心跳上报器已启动。请在面板核对首报与组件状态。')
+        print('本步骤未安装 Tailscale、Cloudflare 或 K3s，也未授予远程控制权限。')
+        print('Paired. Reporter started. Check first heartbeat and components in the Console.')
+        print('This step does not install Tailscale, Cloudflare or K3s or grant remote control.')
     except (EnrollmentError, EOFError, KeyboardInterrupt) as error:
         print('GF_ENROLL_ERROR ' + (str(error) if isinstance(error, EnrollmentError) else 'CANCELLED'), file=sys.stderr)
         return 1

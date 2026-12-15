@@ -104,6 +104,20 @@ class EnrollmentTest(unittest.TestCase):
                           trusted=self.trusted, opener=opener)
         self.assertEqual(len(calls), 1)
 
+    def test_visible_terminal_input_and_stage_receipt(self):
+        from contextlib import redirect_stdout
+        transcript = io.StringIO()
+        def simulate(domain, read_code, show, **kwargs):
+            self.assertEqual(read_code(), 'AB2XY3')
+        with patch.object(wizard.sys, 'argv', ['client.py']), patch.object(wizard.os, 'geteuid', return_value=0, create=True), \
+                patch.object(wizard.sys.stdin, 'isatty', return_value=True), patch.object(wizard, 'trusted_origins', return_value=self.trusted), \
+                patch.object(wizard, 'enroll', side_effect=simulate), patch('builtins.input', side_effect=['panel.example.invalid','AB2XY3']) as prompt, \
+                redirect_stdout(transcript):
+            self.assertEqual(wizard.main(), 0)
+        self.assertIn('visible', prompt.call_args.args[0])
+        self.assertIn('Reporter started', transcript.getvalue())
+        self.assertNotIn('AB2XY3', transcript.getvalue())
+
     def test_domain_requires_bare_dns_name(self):
         for domain in ('https://panel.example.invalid', 'example.invalid/path', 'owner@example.invalid', 'localhost'):
             with self.subTest(domain=domain), self.assertRaisesRegex(wizard.EnrollmentError, 'INVALID_DOMAIN'):

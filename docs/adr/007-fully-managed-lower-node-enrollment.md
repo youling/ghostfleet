@@ -57,7 +57,7 @@ Operator 登录受保护的 Panel，选择 `FULL_MANAGED_LOWER_NODE`。Panel/既
 目标机在可信终端执行 Panel 提供的命令。引导器：
 
 - 先验证 HTTPS origin、发行版本、字节数与 SHA-256，再执行任何下载内容；禁止未经校验的 `curl | sudo bash`。
-- 仅在交互式隐藏输入中读取短码；不得回显、写入 argv、URL、shell history、journal 或普通错误日志。
+- 按 #161 更新，短码在可信交互终端输入时可见，注意录屏。程序不得再次打印或写入 argv、URL、shell history、journal 或普通错误日志。
 - 在任何持久变更前完成 OS/systemd/架构/权限/网络/恢复能力预检；不兼容或未知时停止，并给出可恢复阶段。
 - 领取 ticket 时只消费一次，绑定原 Node UID 与 profile；Claim 是一次性引导授权，不是通用永久 root 密钥。
 - 在同一授权流程中依序安装/修复 GhostFleet reporter、原生管理传输、DCR 节点目标/策略与专用 root helper；每一阶段产生可查询的幂等 receipt。

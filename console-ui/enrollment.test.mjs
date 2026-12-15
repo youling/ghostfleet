@@ -27,7 +27,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4000);
   const state = {}, errors = [], writes = [], guides = [];
-  let unpublished = false;
+  let unpublished = false, loseReceipt = false;
   page.on('pageerror', err => errors.push(err.message));
   page.on('dialog', dialog => dialog.accept());
   await page.addInitScript(() => {
@@ -50,6 +50,10 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
     }
     if (input.method === 'POST') writes.push(input.body);
     const result = dispatch(input, state);
+    if (loseReceipt && input.path === '/v0/enrollment-tickets') {
+      loseReceipt = false;
+      return route.abort();
+    }
     return route.fulfill({ status: result.status, json: result.data });
   });
   const click = name => page.getByRole('button', { name, exact: true }).click();
@@ -78,27 +82,84 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('刷新请求');
   await page.selectOption('#pairing-request', request_id);
   await page.fill('#label', 'Synthetic server');
+  assert.equal(await page.locator('#create-ticket').isEnabled(), false);
+  const choice = key => page.locator('.gf-selection input[value="' + key + '"]');
+  await choice('server').check();
+  assert.equal(await choice('k3s_agent').isEnabled(), false);
+  assert.equal(await choice('ssh').isEnabled(), false);
+  assert.equal(await choice('tailscale').isEnabled(), false);
+  await choice('compute').check();
+  await choice('k3s_agent').check();
+  await choice('cloudflare').uncheck();
   await click('签发短码');
   await page.locator('#short-code').waitFor();
   assert.equal(writes[0].profile, 'FULL_MANAGED_LOWER_NODE');
   assert.equal(writes[0].request_id, request_id);
+  assert.deepEqual(writes[0].selection, {
+    identity: 'compute', components: ['reporter', 'ssh', 'tailscale', 'auto_update', 'k3s_agent'],
+  });
   const short_code = await page.textContent('#short-code');
   assert.equal(short_code.length, 6);
-  assert.equal(target('claim', { request_id, request_secret, short_code }).status, 200);
+  const progress = page.locator('#pair-progress');
+  await progress.getByText(/等待目标机领取/).waitFor();
+  assert.equal((await progress.textContent()).includes(short_code), false);
+  const claimed = target('claim', { request_id, request_secret, short_code });
+  assert.equal(claimed.status, 200);
   assert.equal(target('claim', { request_id, request_secret, short_code }).data.ok, false);
   await click('刷新');
-  await page.locator('#pair-progress').getByText(/已领取/).waitFor();
-  await click('清除此材料');
+  await progress.getByText(/已领取/).waitFor();
   assert.equal(await page.textContent('#short-code'), '');
+  const uid = claimed.data.node_uid;
+  const heartbeat = dispatch({ method: 'POST', path: '/v1/nodes/' + uid + '/heartbeat',
+    authorization: 'Bearer ' + claimed.data.reporting_token, body: {
+      protocol: 'ghostfleet-heartbeat/v1', reporter_version: '1.2.3', boot_id: null,
+      services: { ssh: 'active', cloudflared: 'not_found', tailscaled: 'failed' },
+    },
+  }, state);
+  assert.equal(heartbeat.status, 200);
+  await click('刷新进度');
+  await progress.getByText(/已收到本次首报/).waitFor();
+  assert.match(await progress.textContent(), /Tailscale失败/);
+  assert.match(await progress.textContent(), /K3s Agent待配置/);
+  assert.equal((await progress.textContent()).includes(claimed.data.reporting_token), false);
+  for (const width of [1440, 820, 390]) {
+    await page.setViewportSize({ width, height: 960 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    if (process.env.GF_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.GF_SCREENSHOT_DIR, 'gf-progress-' + width + '.png'), fullPage: true });
+  }
+  await click('关闭进度');
+  await click('配置身份和组件');
+  assert.equal(await choice('k3s_agent').isChecked(), true);
+  await choice('cloud').check();
+  assert.equal(await choice('k3s_agent').isChecked(), false);
+  assert.equal(writes.length, 1);
+  await click('保存配置');
+  await progress.getByText(/已保存期望配置/).waitFor();
+  assert.equal(writes[1].revision, 1);
+  assert.equal(writes[1].selection.identity, 'cloud');
+  assert.equal(state.nodes[uid].managed_enrollment.revision, 2);
+  assert.equal(Object.keys(state.managed_enrollment_tickets).length, 1);
+  await click('关闭进度');
+  await click('配置身份和组件');
+  await choice('server').check();
+  state.nodes[uid].managed_enrollment.revision++;
+  await click('保存配置');
+  await page.getByText(/节点配置已变化/).waitFor();
+  assert.equal(state.nodes[uid].managed_enrollment.selection.identity, 'cloud');
+  await click('关闭');
   await click('重发票据');
   assert.equal(target('requests', { request_id: sha('second') }).status, 201);
   await click('刷新请求');
   await page.selectOption('#pairing-request', sha('second'));
   await click('签发短码');
   await page.locator('#short-code').waitFor();
-  assert.equal(writes[1].node_uid, Object.keys(state.nodes)[0]);
+  assert.equal(writes.at(-1).node_uid, Object.keys(state.nodes)[0]);
+  assert.equal(writes.at(-1).selection.identity, 'cloud');
   assert.equal(Object.keys(state.nodes).length, 1);
   await click('清除此材料');
+  await progress.getByText(/等待目标机领取/).waitFor();
+  assert.doesNotMatch(await progress.textContent(), /首报|1\.2\.3/);
+  await click('关闭进度');
   const staleId = sha('stale');
   assert.equal(dispatch({
     method: 'POST', path: '/v1/managed-enrollment/requests', body: { request_id: staleId },
@@ -108,13 +169,62 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('刷新请求');
   await page.selectOption('#pairing-request', staleId);
   await page.fill('#label', 'Stale');
+  await choice('server').check();
   await click('签发短码');
   await page.getByText(/引导版本已变更/).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem('ghostfleet:initial-ticket-attempt')), null);
   assert.equal(Object.keys(state.nodes).length, 1);
   await click('断开');
   await login(env.GHOSTFLEET_OPERATOR_TOKEN);
+  // Lose a committed response, reload and explicitly reconcile the exact body.
+  await click('添加节点');
+  await choice('server').check();
+  const retryId = sha('lost receipt');
+  assert.equal(target('requests', { request_id: retryId }).status, 201);
+  await click('刷新请求');
+  await page.selectOption('#pairing-request', retryId);
+  await page.fill('#label', 'Recoverable');
+  loseReceipt = true;
+  await click('签发短码');
+  await page.getByText(/上次签发结果未确认/).waitFor();
+  const lost = writes.at(-1), countBeforeRecovery = writes.length;
+  await page.reload();
+  await login(env.GHOSTFLEET_OPERATOR_TOKEN);
+  assert.equal(writes.length, countBeforeRecovery);
+  await click('核对票据');
+  await progress.getByText(/等待目标机领取/).waitFor();
+  assert.deepEqual(writes.at(-1), lost);
+  assert.equal(lost.selection.identity, 'server');
+  assert.equal(Object.keys(state.nodes).length, 2);
+  assert.equal(await page.textContent('#short-code'), '');
+  const pendingNode = Object.values(state.nodes).find(node => node.label === 'Recoverable');
+  const replacementId = sha('replacement');
+  assert.equal(target('requests', { request_id: replacementId }).status, 201);
+  assert.equal(dispatch({
+    method: 'POST', access: 'operator', path: '/v0/enrollment-tickets', managedBootstrapSha: sha(asset),
+    body: { profile: lost.profile, request_id: replacementId, attempt_id: crypto.randomUUID(), node_uid: pendingNode.node_uid },
+  }, state).status, 201);
+  await click('刷新进度');
+  await progress.getByText(/本次票据已被替换/).waitFor();
+  await click('关闭进度');
+  // A previously claimed node without a selection can be edited even without a published client.
   unpublished = true;
+  const legacySecret = randomBytes(32).toString('hex'), legacyId = sha(legacySecret);
+  assert.equal(target('requests', { request_id: legacyId }).status, 201);
+  const legacy = dispatch({
+    method: 'POST', access: 'operator', path: '/v0/enrollment-tickets', managedBootstrapSha: sha(asset),
+    body: { profile: lost.profile, request_id: legacyId, attempt_id: crypto.randomUUID(), label: 'Legacy' },
+  }, state);
+  assert.equal(target('claim', { request_id: legacyId, request_secret: legacySecret, short_code: legacy.data.short_code }).status, 200);
+  const tickets = Object.keys(state.managed_enrollment_tickets).length;
+  await click('刷新');
+  await page.getByRole('row').filter({ hasText: 'Legacy' }).getByRole('button', { name: '配置身份和组件' }).click();
+  await choice('server').check();
+  await click('保存配置');
+  await progress.getByText(/已保存期望配置/).waitFor();
+  assert.equal(writes.at(-1).revision, 0);
+  assert.equal(Object.keys(state.managed_enrollment_tickets).length, tickets);
+  await click('关闭进度');
   await page.selectOption('#language', 'en');
   await click('Add node');
   await page.getByText(/Guide unpublished/).waitFor();

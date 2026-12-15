@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { authorizePanel } from '../adapters/cloudflare/auth.js';
-import { MANAGED_PROFILE } from './presence.js';
+import { MANAGED_PROFILE, SELECTION_OPTIONS } from './presence.js';
 export const MAX_BODY_BYTES = 4096;
 const MAX_MANAGED_BOOTSTRAP_BYTES = 262144;
 export const json = (data, status = 200) => Response.json(data, { status, headers: {
@@ -65,7 +65,7 @@ async function enrollmentGuide(env) {
     'echo "' + client.sha256 + '  $d/client.py" | sha256sum -c -',
     '/usr/bin/python3 -I "$d/client.py" --first-use ' + origin.slice(8) + ' ' + artifact.sha256 + ')',
   ].join('; ');
-  return json({ ok: true, profile: MANAGED_PROFILE, stage: 'host-reporter', node_origin: origin, client, artifact,
+  return json({ ok: true, profile: MANAGED_PROFILE, stage: 'host-reporter', selection_options: SELECTION_OPTIONS, node_origin: origin, client, artifact,
     requirements: ['linux', 'root-tty', 'systemd', 'python>=3.10', 'curl', 'sha256sum'], command });
 }
 
@@ -88,7 +88,7 @@ export async function prepare(request, env) {
       const bootstrapSha = env.GHOSTFLEET_BOOTSTRAP_SHA256;
       const installerReady = typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha);
       const bootstrapReady = typeof bootstrapSha === 'string' && /^[0-9a-f]{64}$/.test(bootstrapSha);
-      return { response: json({ ok: true, access, node_origin: env.GHOSTFLEET_NODE_ORIGIN,
+      return { response: json({ ok: true, access, ...(access === 'operator' ? {selection_options: SELECTION_OPTIONS} : {}), node_origin: env.GHOSTFLEET_NODE_ORIGIN,
         ...(authority.authMode === 'cloudflare_access' ? { auth_mode: authority.authMode } : {}),
         installer: installerReady && bootstrapReady ? {
           url: env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/' + sha + '.py', sha256: sha,

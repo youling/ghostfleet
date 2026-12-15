@@ -75,11 +75,15 @@ test('OpenAPI headless round trip through Worker, state transaction, replay and 
   assert.deepEqual(await call(pairing, 200, {request_id}), first);
   assert.equal((await call(pending, 200)).requests[0].request_id, request_id);
   const issue = '/v0/enrollment-tickets';
-  const intent = {label: 'example', profile: guide.profile, request_id, attempt_id: randomUUID()};
+  const selection = {identity:'cloud', components:guide.selection_options.defaults};
+  const intent = {label: 'example', profile: guide.profile, request_id, attempt_id: randomUUID(), selection};
   await call(issue, 403, intent, reader);
   const issued = await call(issue, 201, intent);
   const replay = await call(issue, 200, intent);
   assert.equal(replay.short_code, null);
+  await call(issue, 409, {...intent, selection:{...selection, identity:'server'}});
+  const edit = '/v0/nodes/{node_uid}/enrollment-selection', uid = issued.ticket.node_uid;
+  await call(edit, 409, {revision:1,selection}, operator, uid);
   assert.deepEqual(issued.ticket, replay.ticket);
   assert.equal((await call(pending, 200)).requests.length, 0);
   await call(issue, 409, {...intent, attempt_id: randomUUID()});
@@ -100,6 +104,21 @@ test('OpenAPI headless round trip through Worker, state transaction, replay and 
   const current = await list();
   assert.equal(current.presence, 'ONLINE');
   assert.equal(current.lifecycle, 'PROVISIONAL');
+  assert.equal(current.enrollment.ticket_id, issued.ticket.ticket_id);
+  assert.equal(current.enrollment.claimed_at, current.registered_at);
+  assert.deepEqual(current.enrollment.selection, selection);
+  const update = {revision:1, selection:{identity:'compute', components:[...selection.components,'k3s_agent']}};
+  await call(edit, 403, update, reader, uid);
+  await call(edit, 401, update, receipt.reporting_token, uid);
+  const updated = await call(edit, 200, update, operator, uid);
+  assert.equal(updated.revision, 2);
+  assert.deepEqual(await call(edit, 200, update, operator, uid), updated);
+  await call(edit, 409, {revision:1,selection}, operator, uid);
+  const after = await list();
+  assert.deepEqual(after.enrollment.selection, update.selection);
+  assert.deepEqual(after.report, current.report);
+  assert.equal(after.registered_at, current.registered_at);
+  assert.equal(after.enrollment.ticket_id, current.enrollment.ticket_id);
   for (const raw of [request_secret, receipt.reporting_token]) assert.ok(!JSON.stringify(current).includes(raw));
 });
 
@@ -122,6 +141,31 @@ test('operator client stays on the panel, reconciles one attempt without a UI or
   assert.equal(issued.short_code.length, 6);
   assert.equal((await client.issueEnrollmentTicket(intent)).short_code, null);
   assert.equal((await client.listNodes())[0].node_uid, issued.ticket.node_uid);
+});
+
+test('operator may add preferences to an old claimed UID, never promote or replace the node', async () => {
+  const {call, send, operator} = fixture();
+  const request_secret = secret(), request_id = digest(request_secret);
+  await call('/v1/managed-enrollment/requests', 201, {request_id});
+  const {short_code, ticket} = await call('/v0/enrollment-tickets', 201, {
+    label:'existing', profile:'FULL_MANAGED_LOWER_NODE', request_id, attempt_id:randomUUID(),
+  });
+  await call('/v1/managed-enrollment/claim', 200, {request_secret, request_id, short_code});
+  const path = '/v0/nodes/{node_uid}/enrollment-selection';
+  const components = ['reporter','ssh','tailscale'];
+  for (const invalid of [{identity:'controller',components}, {identity:'cloud',components:['ssh']},
+    {identity:'cloud',components:[...components,'k3s_agent']}, {identity:'server',components:[...components,'shell']}]) {
+    const r = await send(panel + path.replace('{node_uid}',ticket.node_uid), {method:'POST',
+      headers:{authorization:'Bearer ' + operator,'content-type':'application/json'},
+      body:JSON.stringify({revision:0,selection:invalid})});
+    assert.equal((await r.json()).error, 'INVALID_SELECTION');
+  }
+  const selection = {identity:'cloud',components};
+  assert.equal((await call(path, 200, {revision:0, selection}, operator, ticket.node_uid)).revision, 1);
+  const {nodes} = await call('/v0/nodes', 200);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].node_uid, ticket.node_uid);
+  assert.deepEqual(nodes[0].enrollment.selection, selection);
 });
 
 test('changing the release between pairing and issuance requires a fresh request', async () => {

@@ -3,6 +3,8 @@ const $ = id => document.getElementById(id);
 const MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE';
 const copy = {
   zh: { subtitle:'首次纳管与心跳状态 · 远程会话仍由原生 OpenSSH 提供', login:'连接控制面', connect:'连接', disconnect:'断开', refresh:'刷新',
+    configure:'配置身份和组件', progress:'纳管进度', invalidSelection:'配置无效，请检查身份和组件。',
+    identity:{cloud:'云服务器下位机',server:'通用服务器下位机',compute:'计算下位机'}, reported:'已收到首报',
     changed:'引导版本已变更，未签发短码。请重新连接面板，复制新命令并在目标机发起全新配对。已有节点请从原节点行重发。',
     expired:'该配对请求已失效，未签发短码。请在目标机重新发起配对。',
     credential:'这里只接受 GhostFleet Operator / Read 访问令牌，不是 Cloudflare 或 SSH 凭据。令牌仅留在页面内存。',
@@ -17,15 +19,17 @@ const copy = {
     reissue:'重发票据', revoke:'撤销上报', replaceConfirm:'恢复票据绑定原节点，认领成功后轮换旧心跳凭据。继续？', revokeConfirm:'只撤销心跳上报，不撤销 SSH 或网络权限。继续？',
     versionUnknown:'未收到上报', versionLast:'最近一次心跳中的版本', copyUpgrade:'复制上报器升级命令', upgradeCopied:'升级命令已复制。在目标节点使用 root 执行。',
     reporterProfile:'仅心跳', managedProfile:'完全纳管下位机', profileLabel:'纳管模式', managedCreate:'签发短码', managedUnavailable:'完全纳管引导尚未发布', managedRoot:'在目标机的 GhostFleet 纳管入口输入域名和短码。', managedReplace:'为同一节点重发完全纳管短码？', managedUpgrade:'完全纳管', managedUpgradeConfirm:'为这个现有节点签发完全纳管短码？', domain:'纳管域名', selectRequest:'选择目标机显示的配对请求',
-    claim:'3 · 在刚才的目标机终端输入短码', pairingHelp:'域名已包含在引导命令中。请核对域名，在同一终端的隐藏提示中输入短码。', managedState:{ISSUED:'待领取',CONSUMED:'已领取，等待后续验收',REVOKED:'票据已撤销',EXPIRED:'票据已过期',LOCKED:'票据已锁定'},
+    claim:'3 · 在刚才的目标机终端输入短码', pairingHelp:'域名已包含在引导命令中。请核对域名，在同一终端输入六位短码。输入时字符可见。', managedState:{ISSUED:'待领取',CONSUMED:'已领取，等待后续验收',REVOKED:'票据已撤销',EXPIRED:'票据已过期',LOCKED:'票据已锁定'},
     delivery:'一次性纳管材料', warning:'短码只在本次显示。响应丢失或安装中断时，先检查同一节点，不要重复创建节点。',
-    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在目标 Linux 终端运行这一行命令。须已有可信 CA、curl 或 wget 和 sha256sum；命令先校验下载脚本，非 root 时请求 sudo，仅在缺少 Python 时安装 python3，不做系统升级。已有 Python 需为 3.10+。短码仍在终端隐藏提示中输入。恢复票据绑定原节点 UID。',
+    code:'终端中输入的独立短码', expires:'过期时间', copy:'复制安装命令', hide:'清除此材料', root:'在目标 Linux 终端运行这一行命令。须已有可信 CA、curl 或 wget 和 sha256sum；命令先校验下载脚本，非 root 时请求 sudo，仅在缺少 Python 时安装 python3，不做系统升级。已有 Python 需为 3.10+。请在终端提示时输入八位短码。输入时数字可见。恢复票据绑定原节点 UID。',
     footer:'面板中断不会切断现有 SSH。节点端没有命令接收器、任务队列或常驻 Agent。',
     empty:'尚无节点。', noInstaller:'安装材料未发布，暂不能生成纳管票据。', uncertain:'操作结果不确定：先刷新列表并核对同一节点，不要盲目重试。',
     stale:'刷新失败，当前显示是旧快照，不代表实时在线状态。', copied:'安装命令已复制；独立短码不在命令中。', online:'在线', total:'节点', read:'仅查看', operator:'操作员', readAt:'快照时间',
     status:{ONLINE:'在线',STALE:'心跳延迟',OFFLINE:'心跳超时',PENDING:'待首次心跳',REVOKED:'已撤销上报',UNREGISTERED:'未绑定上报',UNKNOWN:'未知'},
     states:{active:'活动',inactive:'未运行',failed:'失败',activating:'启动中',deactivating:'停止中',reloading:'重载中',not_found:'未安装/未找到',unknown:'未知'} },
   en: { subtitle:'Enrollment and presence · native OpenSSH remains the session transport', login:'Connect to control plane', connect:'Connect', disconnect:'Disconnect', refresh:'Refresh',
+    configure:'Configure identity and components', progress:'Enrollment progress', invalidSelection:'Check the selected identity and components.',
+    identity:{cloud:'Cloud server node',server:'General server node',compute:'Compute node'}, reported:'First report received',
     changed:'Bootstrap changed. No code issued. Reconnect, copy the new command and start a fresh pairing on the target. For existing nodes, reissue from the original row.',
     expired:'Request no longer available. No code issued. Restart pairing on the target.',
     credential:'Use a GhostFleet Operator / Read token, not a Cloudflare or SSH credential. It stays only in page memory.',
@@ -40,9 +44,9 @@ const copy = {
     reissue:'Reissue',revoke:'Revoke reporting',replaceConfirm:'This ticket restores the original node and rotates the reporting credential on claim. Continue?',revokeConfirm:'Revoke heartbeat reporting only, not SSH or network access. Continue?',
     versionUnknown:'No report', versionLast:'Version from the last heartbeat', copyUpgrade:'Copy reporter upgrade command', upgradeCopied:'Upgrade command copied. Run as root on the target node.',
     reporterProfile:'Heartbeat only', managedProfile:'Fully managed lower node', profileLabel:'Enrollment profile', managedCreate:'Issue code', managedUnavailable:'Managed bootstrap is not published', managedRoot:'Enter the domain and short code in the GhostFleet enrollment client on the target node.', managedReplace:'Reissue a managed code for the same node?', managedUpgrade:'Fully manage', managedUpgradeConfirm:'Issue a fully managed code for this existing node?', domain:'Enrollment domain', selectRequest:'Select the pairing request shown on the target',
-    claim:'3 · Enter the code on the same target', pairingHelp:'The bootstrap command includes the domain. Verify it, then enter the code at the hidden prompt in that same terminal.', managedState:{ISSUED:'Awaiting claim',CONSUMED:'Claimed, awaiting verification',REVOKED:'Ticket revoked',EXPIRED:'Ticket expired',LOCKED:'Ticket locked'},
+    claim:'3 · Enter the code on the same target', pairingHelp:'The bootstrap command includes the domain. Verify it, then enter the six-character code in that same terminal. Characters are visible as you type.', managedState:{ISSUED:'Awaiting claim',CONSUMED:'Claimed, awaiting verification',REVOKED:'Ticket revoked',EXPIRED:'Ticket expired',LOCKED:'Ticket locked'},
     delivery:'One-time enrollment',warning:'The code is shown only now. On lost responses or interrupted installation, reconcile this same node instead of creating another.',code:'Separate terminal code',expires:'Expires',copy:'Copy installer command',hide:'Clear delivery',
-    root:'Run this one-line command on the target Linux terminal with trusted CA certificates, curl or wget, and sha256sum already available. The command verifies the downloaded shim before execution. It requests sudo only when needed and installs only missing python3, without a system upgrade. An existing Python must be 3.10+. Enter the short code at the hidden terminal prompt. Recovery tickets are bound to the original node UID.',
+    root:'Run this one-line command on the target Linux terminal with trusted CA certificates, curl or wget, and sha256sum already available. The command verifies the downloaded shim before execution. It requests sudo only when needed and installs only missing python3, without a system upgrade. An existing Python must be 3.10+. Enter the eight-digit code at the terminal prompt. Digits are visible as you type. Recovery tickets are bound to the original node UID.',
     footer:'A panel outage does not terminate SSH. No command receiver, job queue, or resident agent is installed.',empty:'No nodes yet.',noInstaller:'Pinned installer is not published; ticket creation is disabled.',uncertain:'Outcome uncertain. Refresh and reconcile the same node before retrying.',stale:'Refresh failed. This is an old snapshot, not current online evidence.',copied:'Installer command copied; the separate code is not in it.',online:'online',total:'nodes',read:'read only',operator:'operator',readAt:'Snapshot',
     status:{ONLINE:'Online',STALE:'Stale',OFFLINE:'Heartbeat overdue',PENDING:'Awaiting heartbeat',REVOKED:'Reporting revoked',UNREGISTERED:'Not registered',UNKNOWN:'Unknown'},
     states:{active:'Active',inactive:'Inactive',failed:'Failed',activating:'Starting',deactivating:'Stopping',reloading:'Reloading',not_found:'Not found',unknown:'Unknown'} },
@@ -51,6 +55,8 @@ let lang = 'zh', token = '', access = null, installer = null, managedBootstrap =
 let authMode = null, loginStatus = FIRST_USE.CHECKING;
 let epoch = 0, session = new AbortController(), timer = null, busy = false;
 let enrollmentOpen = false, pairingFailed = false, ambiguous = false, target = null;
+let selectionOptions = null, selection = null, editing = false, selectionNotice = '';
+let tracking = null, snapshotStale = false, refreshSequence = 0;
 const ticketAttemptKey = 'ghostfleet:initial-ticket-attempt';
 let ticketAttempt = null;
 try {
@@ -63,6 +69,9 @@ try {
       ticketAttempt = { label: saved.label, attempt_id: saved.attempt_id,
         ...(managed ? { profile: MANAGED_PROFILE, request_id: saved.request_id } : {}) };
       $('label').value = saved.label;
+    }
+    if (ticketAttempt && managed && saved.selection) {
+      ticketAttempt.selection = { identity: saved.selection.identity, components: saved.selection.components };
     }
     if (ticketAttempt) $('enrollment-profile').value = ticketAttempt.profile ?? '';
   }
@@ -80,19 +89,81 @@ function feedback(value) { text('feedback', value); }
 function date(value) { return value ? new Date(value).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en') : '—'; }
 function cell(value) { const td = document.createElement('td'); td.textContent = value; return td; }
 function selectedProfile() { return ticketAttempt?.profile ?? $('enrollment-profile').value; }
-function openEnrollment(node = null) {
+function openEnrollment(node = null, configure = false) {
   if (busy || ticketAttempt || access !== 'operator') return;
   enrollmentOpen = true;
   target = node;
+  editing = configure;
+  selectionNotice = '';
+  selection = node?.enrollment?.selection ?? null;
+  tracking = null;
   $('enrollment-profile').value = MANAGED_PROFILE;
   $('pairing-request').value = '';
   clearDelivery();
   render();
   if (node) $('enrollment').scrollIntoView({ block: 'start' });
 }
+function watchEnrollment(ticket) {
+  tracking = { uid: ticket.node_uid, ticketId: ticket.ticket_id };
+}
+function reportedSinceClaim(node) {
+  return node.enrollment?.ticket_state === 'CONSUMED' &&
+    Date.parse(node.last_seen_at) >= Date.parse(node.enrollment.claimed_at);
+}
+function showProgress(node) {
+  if (busy || ticketAttempt || access !== 'operator') return;
+  if (tracking?.ticketId !== node.enrollment.ticket_id) clearDelivery();
+  watchEnrollment({ node_uid: node.node_uid, ticket_id: node.enrollment.ticket_id });
+  target = null; editing = false; enrollmentOpen = false; selectionNotice = '';
+  render();
+  $('enrollment').scrollIntoView({ block: 'start' });
+}
+function progressSnapshot() {
+  if (!tracking) return null;
+  const node = rows.find(row => row.node_uid === tracking.uid);
+  const enrollment = node?.enrollment;
+  const matches = Boolean(tracking.ticketId && enrollment?.ticket_id === tracking.ticketId);
+  const replaced = !matches && Boolean(enrollment?.ticket_id && tracking.ticketId);
+  const claimed = matches && enrollment.ticket_state === 'CONSUMED';
+  const reported = matches && reportedSinceClaim(node);
+  const state = matches ? enrollment.ticket_state : null;
+  return { uid: tracking.uid, node: matches ? node : null, replaced, claimed, reported, state,
+    stale: snapshotStale, observedAt: date(receivedAt), lastSeen: reported ? date(node.last_seen_at) : null,
+    claimedAt: claimed ? date(enrollment.claimed_at) : null,
+    stateLabel: t('managedState')[state], presence: t('status')[node?.presence], serviceLabels: t('states') };
+}
+async function saveSelection() {
+  if (!editing || !target || !selection || busy || access !== 'operator') return;
+  const e = epoch, node = target;
+  busy = true; selectionNotice = ''; controls();
+  try {
+    await api('/v0/nodes/' + node.node_uid + '/enrollment-selection', 'POST', {
+      selection, revision: node.enrollment.revision,
+    });
+    if (e !== epoch) return;
+    watchEnrollment({ node_uid: node.node_uid, ticket_id: node.enrollment.ticket_id });
+    editing = false; enrollmentOpen = false; target = null;
+    selectionNotice = 'saved';
+    await refresh();
+  } catch (error) {
+    if (e !== epoch || handleSessionFailure(error)) return;
+    selectionNotice = ({ SELECTION_CONFLICT: 'conflict', SELECTION_NOT_READY: 'notReady',
+      INVALID_SELECTION: 'invalid' })[error.message] ?? 'uncertain';
+    await refresh();
+  } finally {
+    if (e === epoch) { busy = false; render(); }
+  }
+}
 async function loadGuide(signal) {
   const e = epoch;
-  try { return await api('/v0/managed-enrollment-guide', 'GET', undefined, signal); }
+  try {
+    const guide = await api('/v0/managed-enrollment-guide', 'GET', undefined, signal);
+    if (e === epoch && !signal.aborted && guide.selection_options) {
+      selectionOptions = guide.selection_options;
+      controls();
+    }
+    return guide;
+  }
   catch (error) {
     if (!signal.aborted && e === epoch) handleSessionFailure(error);
     throw error;
@@ -116,31 +187,35 @@ function controls() {
   const enhanced = Boolean(mount.update);
   const open = enrollmentOpen || Boolean(ticketAttempt);
   const existing = target?.node_uid ?? ticketAttempt?.node_uid;
-  $('enroll-form').hidden = access !== 'operator' || (enhanced && (!open || !$('delivery').hidden));
+  $('enroll-form').hidden = editing || access !== 'operator' || (enhanced && (!open || !$('delivery').hidden));
+  if (enhanced && managed && !ticketAttempt && (!selection?.identity || !selectionOptions)) $('create-ticket').disabled = true;
   $('enrollment-profile').hidden = enhanced;
   $('managed-domain').hidden ||= enhanced;
   $('pairing-request').hidden ||= (enhanced && (!managed || Boolean(ticketAttempt)));
   $('label').hidden = Boolean(existing);
   $('label').required = !existing;
   $('label').setAttribute('aria-label', t('label'));
+  const progress = progressSnapshot();
+  if (deliveryProfile === MANAGED_PROFILE && !snapshotStale &&
+    (progress?.replaced || (progress?.state && progress.state !== 'ISSUED'))) clearDelivery();
   if (deliveryProfile === MANAGED_PROFILE) {
-    const current = rows.find(row => row.node_uid === $('delivery-node').textContent);
-    const state = current?.enrollment?.ticket_state;
-    text('pair-progress', [t('managedState')[state], t('status')[current?.presence], date(receivedAt)].filter(Boolean).join(' · '));
-    $('pair-progress').hidden = !current;
     text('delivery-title', t('claim'));
     text('root-help', t('pairingHelp'));
   } else {
-    $('pair-progress').hidden = true;
     text('delivery-title', t('delivery'));
   }
   mount.update?.(access === 'operator' ? {
     lang, epoch, open, busy, managed, existing, retry: Boolean(ticketAttempt),
+    editing, selectionOptions, selection, selectionNotice, progress, saveSelection,
+    lockedPlan: !editing && Boolean(target?.enrollment?.selection),
+    select: value => { selection = value; selectionNotice = ''; controls(); },
+    configure: () => openEnrollment(progress.node, true),
+    dismiss: () => { tracking = null; selectionNotice = ''; clearDelivery(); controls(); },
     nodeOrigin, managedBootstrap, hasInstaller: Boolean(installer), loadGuide,
     pairingFailed, ambiguous, pending: requests.length, selected: $('pairing-request').value,
     start: () => openEnrollment(),
     close: () => {
-      target = null; enrollmentOpen = false; $('pairing-request').value = ''; render();
+      target = null; editing = false; enrollmentOpen = false; $('pairing-request').value = ''; render();
     },
     choose: full => {
       $('enrollment-profile').value = full ? MANAGED_PROFILE : '';
@@ -191,12 +266,13 @@ async function api(path, method = 'GET', body, signal = session.signal) {
   return data;
 }
 let deliveryProfile = null;
-function clearDelivery() { deliveryProfile = null; $('delivery').hidden = true; $('pair-progress').hidden = true; for (const id of ['short-code','delivery-node','expires','command','enrollment-domain','pair-progress']) text(id,''); }
+function clearDelivery() { deliveryProfile = null; $('delivery').hidden = true; for (const id of ['short-code','delivery-node','expires','command','enrollment-domain']) text(id,''); }
 function disconnect(status = authMode === 'cloudflare_access' ? FIRST_USE.DISCONNECTED : FIRST_USE.TOKEN_REQUIRED) {
   epoch++; session.abort(); session = new AbortController(); clearTimeout(timer);
   token = ''; access = null; authMode = null; installer = null; managedBootstrap = null; nodeOrigin = '';
   rows = []; requests = []; receivedAt = null; busy = false;
   enrollmentOpen = false; target = null; pairingFailed = false;
+  selectionOptions = null; selection = null; tracking = null; editing = false; selectionNotice = ''; snapshotStale = false;
   $('token').value = ''; loginStatus = status;
   clearDelivery(); feedback(''); renderLogin(); render();
 }
@@ -210,7 +286,7 @@ function handleSessionFailure(error) {
 }
 async function refresh() {
   if (!access) return;
-  const e = epoch;
+  const e = epoch, seq = ++refreshSequence;
   try {
     const inventory = api('/v0/nodes');
     const pairing = managedBootstrap && access === 'operator'
@@ -219,17 +295,24 @@ async function refresh() {
         return null;
       }) : null;
     const [data, pending] = await Promise.all([inventory, pairing]);
-    if (e !== epoch) return;
+    if (e !== epoch || seq !== refreshSequence) return;
+    snapshotStale = false;
     pairingFailed = Boolean(pairing && !pending);
     rows = data.nodes; requests = pending?.requests ?? []; receivedAt = data.received_at; render(); feedback('');
     return true;
   } catch (error) {
-    if (e === epoch && !handleSessionFailure(error)) {
-      requests = []; pairingFailed = true; render();
+    if (e === epoch && seq === refreshSequence && !handleSessionFailure(error)) {
+      snapshotStale = true; requests = []; pairingFailed = true; render();
       feedback(t('stale') + ' ' + error.message);
     }
   }
-  finally { if (e === epoch && access) { clearTimeout(timer); timer = setTimeout(refresh, 30000); } }
+  finally {
+    if (e === epoch && seq === refreshSequence && access) {
+      const progress = progressSnapshot();
+      const waiting = progress && !progress.stale && (progress.state === 'ISSUED' || (progress.claimed && !progress.reported));
+      clearTimeout(timer); timer = setTimeout(refresh, waiting ? 5000 : 30000);
+    }
+  }
 }
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 function installCommand(ticketId, restoreUid) {
@@ -251,6 +334,7 @@ function bootstrapCommand(args) {
   ].join(' ');
 }
 async function recoverTicket(ticket, requestEpoch) {
+  if (ticket.profile === MANAGED_PROFILE) watchEnrollment(ticket);
   saveTicketAttempt(null); $('label').value = '';
   target = null; enrollmentOpen = false;
   await refresh();
@@ -260,13 +344,14 @@ async function makeTicket(node, upgrade = false) {
   if (access !== 'operator' || busy || (node && ticketAttempt)) return;
   const managed = upgrade || (node ? node.enrollment?.profile : selectedProfile()) === MANAGED_PROFILE;
   const requestId = $('pairing-request').value;
+  if (managed && $('enrollment').update && !ticketAttempt && (!selection?.identity || !selectionOptions)) return;
   if (!ticketAttempt && !(managed ? managedBootstrap && requestId : installer)) return;
   if (node && !confirm(t(upgrade ? 'managedUpgradeConfirm' : managed ? 'managedReplace' : 'replaceConfirm'))) return;
   const e = epoch; busy = true; controls(); clearDelivery();
   try {
     if ((!node || managed) && !ticketAttempt) saveTicketAttempt({
       ...(node ? { node_uid: node.node_uid } : { label: $('label').value.trim() }), attempt_id: crypto.randomUUID(),
-      ...(managed ? { profile: MANAGED_PROFILE, request_id: requestId } : {}),
+      ...(managed ? { profile: MANAGED_PROFILE, request_id: requestId, ...(selection ? { selection } : {}) } : {}),
     });
     const request = ticketAttempt ?? { node_uid: node.node_uid, restore: true };
     const data = await api('/v0/enrollment-tickets','POST',request);
@@ -284,6 +369,8 @@ async function makeTicket(node, upgrade = false) {
     for (const id of ['command', 'copy-command']) $(id).hidden = deliveredManaged;
     for (const id of ['domain-label', 'enrollment-domain']) $(id).hidden = !deliveredManaged;
     deliveryProfile = data.ticket.profile;
+    if (deliveredManaged) watchEnrollment(data.ticket);
+    else tracking = null;
     text('root-help', t(deliveryProfile === MANAGED_PROFILE ? 'managedRoot' : 'root'));
     $('delivery').hidden = false;
     target = null; enrollmentOpen = false;
@@ -302,6 +389,15 @@ async function makeTicket(node, upgrade = false) {
       }
       // A previous Worker may reject an unknown field. Keep the original
       // attempt through rollback until the server can reconcile it.
+      if (ticketAttempt && error.message === 'SELECTION_CONFLICT') {
+        saveTicketAttempt(null); target = null; enrollmentOpen = false;
+        await refresh();
+        if (e === epoch) feedback(t('invalidSelection'));
+        return;
+      }
+      if (ticketAttempt && error.message === 'INVALID_SELECTION') {
+        saveTicketAttempt(null); feedback(t('invalidSelection')); return;
+      }
       if (ticketAttempt && ['MANAGED_BOOTSTRAP_CHANGED', 'ENROLLMENT_REQUEST_UNAVAILABLE'].includes(error.message)) {
         const staleRequest = ticketAttempt.request_id;
         requests = requests.filter(v => v.request_id !== staleRequest);
@@ -343,7 +439,13 @@ function render() {
   for (const n of rows) {
     const tr = document.createElement('tr'), label = cell(n.label), small = document.createElement('small'); small.textContent = n.node_uid; label.append(small); tr.append(label);
     const managed = n.enrollment?.profile === MANAGED_PROFILE;
-    if (managed) { const profile = document.createElement('small'); profile.textContent = t('managedProfile') + ' · ' + (t('managedState')[n.enrollment.ticket_state] ?? '—'); label.append(profile); }
+    if (managed) {
+      const profile = document.createElement('small');
+      const identity = t('identity')[n.enrollment.selection?.identity] ?? t('managedProfile');
+      const status = reportedSinceClaim(n) ? t('reported') : t('managedState')[n.enrollment.ticket_state] ?? '—';
+      profile.textContent = identity + ' · ' + status;
+      label.append(profile);
+    }
     const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge);
     const version = cell(n.report?.reporter_version ?? t('versionUnknown'));
     if (n.report?.reporter_version) version.title = t('versionLast');
@@ -354,6 +456,12 @@ function render() {
       const items = [['reissue', () => managed && $('enrollment').update ? openEnrollment(n) : makeTicket(n),
         ticketAttempt || !(managed ? managedBootstrap && ($('enrollment').update || pairing.value) : installer)],
         ['revoke', () => revoke(n), false]];
+      if (managed && $('enrollment').update) {
+        items.unshift(['progress', () => showProgress(n), ticketAttempt]);
+        if (n.enrollment.ticket_state === 'CONSUMED' && n.presence !== 'REVOKED') {
+          items.unshift(['configure', () => openEnrollment(n, true), ticketAttempt || snapshotStale || !selectionOptions]);
+        }
+      }
       if (!managed && managedBootstrap) items.unshift(['managedUpgrade',
         () => $('enrollment').update ? openEnrollment(n) : makeTicket(n, true), ticketAttempt || !($('enrollment').update || pairing.value)]);
       if (installer && n.report?.reporter_version) items.push(['copyUpgrade', async () => {
@@ -363,7 +471,10 @@ function render() {
         } catch { feedback('CLIPBOARD_UNAVAILABLE'); }
       }, false]);
       for (const [labelKey, handler, disabled] of items) {
-        const b = document.createElement('button'); b.type='button'; b.textContent=t(labelKey); b.disabled=busy || Boolean(disabled); b.addEventListener('click', handler); actions.append(b);
+        const b = document.createElement('button'); b.type='button'; b.textContent=t(labelKey); b.disabled=busy || Boolean(disabled); b.addEventListener('click', handler);
+        if (labelKey === 'configure' || labelKey === 'progress') {
+          b.className = 'node-enrollment-action'; label.append(b);
+        } else actions.append(b);
       }
     }
     tr.append(actions); body.append(tr);
@@ -383,6 +494,7 @@ async function connect(entered = '') {
     authMode = cloudflareAccess ? 'cloudflare_access' : 'bearer';
     if (cloudflareAccess) token = '';
     access = data.access; installer = data.installer; managedBootstrap = data.managed_bootstrap ?? null; nodeOrigin = data.node_origin;
+    selectionOptions = access === 'operator' ? data.selection_options ?? null : null;
     renderLogin(); render();
     if (await refresh() && e === epoch && !installer && !managedBootstrap) feedback(t('noInstaller'));
   } catch (error) {

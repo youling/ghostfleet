@@ -20,8 +20,10 @@ export function createEnrollmentOperator(origin, send) {
   return {
     getManagedEnrollmentGuide: () => request('/v0/managed-enrollment-guide'),
     listManagedEnrollmentRequests: async () => (await request('/v0/managed-enrollment-requests')).requests,
-    issueEnrollmentTicket: ({attempt_id, request_id, label, node_uid}) =>
-      request('/v0/enrollment-tickets', {profile: 'FULL_MANAGED_LOWER_NODE', attempt_id, request_id, label, node_uid}),
+    issueEnrollmentTicket: ({attempt_id, request_id, label, node_uid, selection}) =>
+      request('/v0/enrollment-tickets', {profile: 'FULL_MANAGED_LOWER_NODE', attempt_id, request_id, label, node_uid, selection}),
+    setEnrollmentSelection: (uid, selection, revision) =>
+      request('/v0/nodes/' + encodeURIComponent(uid) + '/enrollment-selection', {selection, revision}),
     listNodes: async () => (await request('/v0/nodes')).nodes,
   };
 }
