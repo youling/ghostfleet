@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 
@@ -65,6 +66,11 @@ def download(opener, url, limit, document=None):
             if response.status not in ({200} if document is None else {200, 201}) or response.geturl() != url:
                 raise EnrollmentError('UNEXPECTED_RESPONSE')
             body = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        with error:
+            if document is not None and error.code == 409:
+                raise EnrollmentError('PAIRING_CONFLICT_REFRESH_GUIDE') from None
+            raise EnrollmentError('ENROLLMENT_ENDPOINT_UNAVAILABLE') from None
     except OSError:
         raise EnrollmentError('ENROLLMENT_ENDPOINT_UNAVAILABLE') from None
     if len(body) > limit:
@@ -89,7 +95,7 @@ def metadata(raw):
     return node_origin, pin, artifact['url']
 
 
-def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run):
+def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, expected_pin=None):
     enrollment_origin = origin_for(domain)
     expected_node_origin = trusted.get(enrollment_origin)
     if expected_node_origin is None:
@@ -99,12 +105,17 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
     node_origin, pin, url = metadata(download(opener, expected_node_origin + DISCOVERY, 4096))
     if node_origin != expected_node_origin:
         raise EnrollmentError('UNTRUSTED_NODE_ORIGIN')
+    if expected_pin is not None and not hmac.compare_digest(expected_pin, pin):
+        raise EnrollmentError('MANAGED_BOOTSTRAP_CHANGED')
     script = download(opener, url, MAX_BOOTSTRAP_BYTES)
     if not hmac.compare_digest(hashlib.sha256(script).hexdigest(), pin):
         raise EnrollmentError('MANAGED_BOOTSTRAP_DIGEST_MISMATCH')
     secret = secrets.token_hex(32)
     request_id = hashlib.sha256(secret.encode('ascii')).hexdigest()
-    registered = download(opener, node_origin + '/v1/managed-enrollment/requests', 4096, {'request_id': request_id})
+    registration = {'request_id': request_id}
+    if expected_pin is not None:
+        registration['bootstrap_sha256'] = expected_pin
+    registered = download(opener, node_origin + '/v1/managed-enrollment/requests', 4096, registration)
     try:
         if json.loads(registered)['ok'] is not True:
             raise ValueError()
@@ -126,13 +137,45 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
             raise EnrollmentError('MANAGED_BOOTSTRAP_FAILED')
 
 
+def first_use(domain, pin):
+    origin = origin_for(domain)
+    if not DIGEST.fullmatch(pin):
+        raise EnrollmentError('INVALID_BOOTSTRAP_PIN')
+    # A pasted first-use command must never override existing trust policy.
+    try:
+        TRUST_FILE.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise EnrollmentError('ENROLLMENT_TRUST_NOT_CONFIGURED') from None
+    else:
+        if trusted_origins().get(origin) != origin:
+            raise EnrollmentError('UNTRUSTED_ENROLLMENT_DOMAIN')
+    if sys.platform != 'linux' or sys.version_info < (3, 10):
+        raise EnrollmentError('LINUX_PYTHON_3_10_REQUIRED')
+    if not Path('/run/systemd/system').is_dir() or Path('/proc/1/comm').read_text().strip() != 'systemd':
+        raise EnrollmentError('SYSTEMD_MANAGER_REQUIRED')
+    if os.path.lexists('/etc/openmediavault'):
+        raise EnrollmentError('OMV_PROFILE_REQUIRES_OWNER_PREFLIGHT')
+    return {origin: origin}
+
+
 def main():
     try:
         if not hasattr(os, 'geteuid') or os.geteuid() != 0 or not sys.stdin.isatty():
             raise EnrollmentError('TRUSTED_ROOT_TERMINAL_REQUIRED')
-        enroll(input('纳管域名 / Enrollment domain: '), lambda: getpass.getpass('短码 / Short code: '),
+        pin = None
+        if len(sys.argv) == 4 and sys.argv[1] == '--first-use':
+            domain, pin = sys.argv[2:]
+            trusted = first_use(domain, pin)
+        elif len(sys.argv) == 1:
+            trusted = trusted_origins()
+            domain = input('纳管域名 / Enrollment domain: ')
+        else:
+            raise EnrollmentError('INVALID_ARGUMENTS')
+        enroll(domain, lambda: getpass.getpass('短码 / Short code: '),
             lambda identifier: print('请在面板选择此配对请求 / Select this pairing request in the Panel: ' + identifier),
-            trusted=trusted_origins())
+            trusted=trusted, expected_pin=pin)
     except (EnrollmentError, EOFError, KeyboardInterrupt) as error:
         print('GF_ENROLL_ERROR ' + (str(error) if isinstance(error, EnrollmentError) else 'CANCELLED'), file=sys.stderr)
         return 1

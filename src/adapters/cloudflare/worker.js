@@ -1,5 +1,5 @@
 import { dispatch } from '../../control-plane/presence.js';
-import { prepare, json, managedBootstrap } from '../../control-plane/http.js';
+import { prepare, json, managedBootstrap, enrollmentClient } from '../../control-plane/http.js';
 
 // Retain the original class, namespace name and snapshot key. Legacy nodes and
 // their lifecycle fields survive; obsolete command/helper routes are not mounted.
@@ -72,13 +72,13 @@ export default {
       if (!env.ASSETS) return denied('BOOTSTRAP_NOT_BUILT', 503);
       return env.ASSETS.fetch(request);
     }
-    if (isNode && request.method === 'GET' && u.href === managedBootstrap(env)?.url) {
+    if (isNode && request.method === 'GET' && [managedBootstrap(env)?.url, enrollmentClient(env)?.url].includes(u.href)) {
       return env.ASSETS.fetch(request);
     }
     // Explicit static allowlist: node ingress can never serve the panel or any
     // admin API, and arbitrary paths cannot fall through to a SPA or old routes.
     if (isPanel && ['GET', 'HEAD'].includes(request.method) &&
-        ['/', '/index.html', '/app.js', '/presence.css', '/shared/console.css', '/shared/appearance.js', '/shared/first-use.js'].includes(u.pathname)) {
+        ['/', '/index.html', '/app.js', '/presence.css', '/enrollment.js', '/enrollment.css', '/shared/console.css', '/shared/appearance.js', '/shared/first-use.js'].includes(u.pathname)) {
       if (!env.ASSETS) return denied('PANEL_NOT_BUILT', 503);
       const original = await env.ASSETS.fetch(request);
       const headers = new Headers(original.headers);

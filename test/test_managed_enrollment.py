@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 module_path = Path(__file__).resolve().parents[1] / 'scripts/enroll-managed.py'
@@ -59,6 +60,26 @@ class EnrollmentTest(unittest.TestCase):
 
         wizard.enroll('Panel.Example.Invalid', lambda: 'ab2xy3', shown.append, trusted=self.trusted, opener=opener, launch=launch)
         self.assertEqual(calls[0][0], self.node + wizard.DISCOVERY)
+
+    def test_pinned_first_use_stops_when_discovery_rotates(self):
+        opener, calls = self.opener()
+        with self.assertRaisesRegex(wizard.EnrollmentError, 'MANAGED_BOOTSTRAP_CHANGED'):
+            wizard.enroll('panel.example.invalid', lambda: self.fail(), trusted=self.trusted,
+                          opener=opener, expected_pin='f' * 64)
+        self.assertEqual(len(calls), 1)
+
+    def test_first_use_cannot_override_delegated_trust(self):
+        with patch.object(wizard, 'TRUST_FILE'), patch.object(wizard, 'trusted_origins', return_value=self.trusted):
+            with self.assertRaisesRegex(wizard.EnrollmentError, 'UNTRUSTED_ENROLLMENT_DOMAIN'):
+                wizard.first_use('panel.example.invalid', 'a' * 64)
+
+    def test_first_use_with_no_policy_has_only_ephemeral_self_trust(self):
+        with patch.object(wizard, 'TRUST_FILE') as trust, patch.object(wizard, 'Path') as paths, \
+                patch.object(wizard.sys, 'platform', 'linux'), patch.object(wizard.os.path, 'lexists', return_value=False):
+            trust.lstat.side_effect = FileNotFoundError
+            paths.return_value.read_text.return_value = 'systemd'
+            self.assertEqual(wizard.first_use('node.example.invalid', 'a' * 64), {self.node: self.node})
+            trust.write_text.assert_not_called()
 
     def test_wrong_digest_stops_before_pairing_or_prompt(self):
         opener, calls = self.opener(script_body=b'wrong bytes')

@@ -15,8 +15,15 @@ export function managedBootstrap(env) {
   return { url: env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/' + sha256 + '.managed.sh', sha256 };
 }
 
-async function verifiedManagedBootstrap(env) {
-  const bootstrap = managedBootstrap(env);
+export function enrollmentClient(env) {
+  const sha256 = env.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256;
+  if (!managedBootstrap(env) || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+  return { url: env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/' + sha256 + '.enroll.py', sha256 };
+}
+
+const verifiedManagedBootstrap = env => verifiedAsset(env, managedBootstrap(env));
+
+async function verifiedAsset(env, bootstrap) {
   if (!bootstrap) return null;
   try {
     const response = await env.ASSETS.fetch(new Request(bootstrap.url, { redirect: 'manual' }));
@@ -40,6 +47,28 @@ async function verifiedManagedBootstrap(env) {
   }
 }
 
+async function enrollmentGuide(env) {
+  // Only a deployment-owned DNS origin and hex digests may enter the command.
+  const origin = env.GHOSTFLEET_NODE_ORIGIN;
+  if (typeof origin !== 'string' || !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(origin)) {
+    return deny('ENROLLMENT_ORIGIN_INVALID', 503);
+  }
+  const artifact = await verifiedManagedBootstrap(env);
+  if (!artifact) return deny('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
+  const client = await verifiedAsset(env, enrollmentClient(env));
+  if (!client) return deny('ENROLLMENT_CLIENT_UNAVAILABLE', 503);
+  // Keep stdin attached to the operator's terminal throughout pairing.
+  const command = [
+    '(set -eu', 'umask 077', 'd=$(mktemp -d /tmp/gf-enroll.XXXXXXXXXX)',
+    'trap \'rm -f -- "$d/client.py"; rmdir -- "$d"\' EXIT',
+    'curl -q -fsS --proto =https --max-time 60 --max-filesize 262144 -o "$d/client.py" ' + client.url,
+    'echo "' + client.sha256 + '  $d/client.py" | sha256sum -c -',
+    '/usr/bin/python3 -I "$d/client.py" --first-use ' + origin.slice(8) + ' ' + artifact.sha256 + ')',
+  ].join('; ');
+  return json({ ok: true, profile: MANAGED_PROFILE, stage: 'host-reporter', node_origin: origin, client, artifact,
+    requirements: ['linux', 'root-tty', 'systemd', 'python>=3.10', 'curl', 'sha256sum'], command });
+}
+
 export async function prepare(request, env) {
   const url = new URL(request.url);
   if (url.search || url.hash) return { response: deny('INVALID_URL', 400) };
@@ -49,6 +78,11 @@ export async function prepare(request, env) {
     const authority = await authorizePanel(request, env);
     if (authority instanceof Response) return { response: authority };
     access = authority.access;
+    if (url.pathname === '/v0/managed-enrollment-guide') {
+      if (request.method !== 'GET') return { response: deny('METHOD_NOT_ALLOWED', 405) };
+      if (access !== 'operator') return { response: deny('READ_ONLY_CREDENTIAL', 403) };
+      return { response: await enrollmentGuide(env) };
+    }
     if (request.method === 'GET' && url.pathname === '/v0/access') {
       const sha = env.GHOSTFLEET_INSTALLER_SHA256;
       const bootstrapSha = env.GHOSTFLEET_BOOTSTRAP_SHA256;

@@ -127,17 +127,20 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ requests });
     }
     if (method === 'POST' && path === '/v1/managed-enrollment/requests') {
-      shape(body, ['request_id']);
+      shape(body, ['request_id', 'bootstrap_sha256'], ['request_id']);
       const id = body.request_id;
       if (typeof id !== 'string' || !PAIR.test(id)) reject('ENROLLMENT_REQUEST_INVALID');
       if (!managedBootstrapSha) reject('MANAGED_BOOTSTRAP_UNAVAILABLE', 503);
+      if (own(body, 'bootstrap_sha256') && body.bootstrap_sha256 !== managedBootstrapSha) {
+        reject('MANAGED_BOOTSTRAP_CHANGED', 409);
+      }
       const requests = state.managed_enrollment_requests ?? {};
       const previous = requests[id];
       if (previous && Date.parse(previous.expires_at) > now) return ok({ expires_at: previous.expires_at });
       const current = Object.fromEntries(Object.entries(requests).filter(([, pair]) => Date.parse(pair.expires_at) > now));
       if (Object.keys(current).length >= MAX_PAIRING_REQUESTS) reject('ENROLLMENT_REQUESTS_BUSY', 429);
       const expires_at = iso(now + TICKET_TTL_MS);
-      current[id] = { expires_at };
+      current[id] = { expires_at, bootstrap_sha256: managedBootstrapSha };
       state.managed_enrollment_requests = current;
       return ok({ expires_at }, true, 201);
     }
@@ -186,6 +189,7 @@ export function dispatch(input, state, now = Date.now()) {
       if (managed && (!pairing || pairing.ticket_id || Date.parse(pairing.expires_at) <= now)) {
         reject('ENROLLMENT_REQUEST_UNAVAILABLE', 409);
       }
+      if (managed && pairing.bootstrap_sha256 !== managedBootstrapSha) reject('MANAGED_BOOTSTRAP_CHANGED', 409);
       const ticketId = 'ticket-' + randomUUID();
       const code = managed ? Array.from({ length: 6 }, () => SHORT_CODE_ALPHABET[randomInt(SHORT_CODE_ALPHABET.length)]).join('')
         : String(randomInt(100_000_000)).padStart(8, '0');

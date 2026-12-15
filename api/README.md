@@ -1,0 +1,33 @@
+# First enrollment / 首次纳管
+
+[OpenAPI 3.1](enrollment.openapi.yaml) · [Operator client](operator.mjs) · [Console](../console-ui/README.md) · [Release](../docs/PRESENCE.md)
+
+## 操作员与目标机
+
+1. 在已认证的操作员面板选择「添加节点」→「完全纳管下位机」。在开发环境可运行 `node --test test/enrollment-api.test.mjs` 验证无界面路径。服务地址在规范中使用保留的示例域名，接入时分别配置面板与节点源。面板登录沿用实例的 Access 或 Bearer 模式。
+2. 只从可信面板取得命令，核对目标域名与两个发布摘要。仅支持无 OMV 的 Linux、root 交互终端、systemd、可信 CA、curl、sha256sum、mktemp 和 /usr/bin/python3 3.10+。命令在专用临时目录校验客户端，再将域名和预期引导摘要交给它。没有信任文件时只信任本次命令指定的单一源，不写入信任文件。已有策略必须允许该域名映射到自身。委托到其他域名的机器继续使用原有受信客户端。摘要不提供独立的发布者签名，面板失陷时不要执行。
+3. 目标机保留随机秘密，面板仅收到摘要。核对末 12 位后选择唯一匹配项，填写名称并签发。在原终端输入短码，10 分钟内有效。过期、摘要改变或结果不明时，先在面板按原请求核对，已有节点按原 UID 重新配对，避免创建第二个身份。领取失败不自动重试。上报已在线只说明近期收到了心跳。SSH、网络入口和控制权限分别验收。
+4. 无界面客户端由调用方提供认证传输，Access 部署仍需可验证的身份和精确 Origin。禁止将面板身份传到节点源。适配器不得自动重试写请求、跟随重定向、记录请求体、短码、领取证明或上报凭据。示例中的 `send` 接收标准 Request 并返回 Response，认证材料由外部注入。目标端交互配对仍然保留。
+
+## Operator and target
+
+On a trusted panel choose Add node → Fully managed lower node. Replace the two reserved example origins independently. The deployment selects Access or Bearer. The operator client accepts an authenticated Request → Response transport scoped to the panel. Access writes still require the exact Origin and a verified identity. Never forward panel credentials to the target, follow redirects, log secrets, or automatically retry writes.
+
+Run the reviewed command only from a trusted operator source. Compare the origin and both digests with the release record. Use a Linux root TTY with systemd, trusted CAs, curl, sha256sum, mktemp and /usr/bin/python3 3.10+; OMV needs separate preflight. The command verifies a temporary client, which checks discovery and the host artifact before pairing. With no trust file it trusts only that origin for this run. Existing policy must map it to itself. Keep using the installed client for delegated domains. Digests cannot protect against a compromised panel.
+
+Compare the final 12 characters and choose a unique match. Enter the six-character code in the original terminal within ten minutes. Reconcile an uncertain issue with the identical attempt. On expiry or rotation, pair again using the same node UID if created. Never retry an uncertain claim blindly. The host stage installs the reporter only. Check SSH, providers and control independently. To roll back, restore the previous Worker and matching assets together. Discard pending pairings after rotation. No state migration or node removal is needed.
+
+```js
+import {createEnrollmentOperator} from './operator.mjs';
+const api = createEnrollmentOperator(panelOrigin, send);
+const guide = await api.getManagedEnrollmentGuide();
+// Present guide.command on a trusted terminal. Wait for the target's matching ID.
+const pairs = await api.listManagedEnrollmentRequests();
+// An operator selects the complete ID after comparison. Preserve this intent for reconciliation.
+const intent = {label, request_id: selectedId, attempt_id: crypto.randomUUID()};
+const delivery = await api.issueEnrollmentTicket(intent);
+// Show delivery.short_code once via a private channel. A replay returns null.
+const node = (await api.listNodes()).find(item => item.node_uid === delivery.ticket.node_uid);
+```
+
+`node --test test/enrollment-api.test.mjs` validates schemas against the Worker using isolated state. The client never runs the command. Browser and Worker tests use synthetic inputs.

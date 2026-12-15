@@ -1,0 +1,22 @@
+{
+  "name": "ghostfleet-console",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test enrollment.test.mjs"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "1.5.3",
+    "@tanstack/react-query": "5.108.7",
+    "class-variance-authority": "0.7.1",
+    "lucide-react": "1.8.0",
+    "react": "19.2.9",
+    "react-dom": "19.2.9"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0"
+  }
+}

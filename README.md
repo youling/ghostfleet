@@ -1,5 +1,7 @@
 # GhostFleet
 
+[首次纳管与无界面客户端 / First enrollment and headless API](api/README.md) · [OpenAPI 3.1](api/enrollment.openapi.yaml)
+
 **原生 SSH 远控，轻量纳管与节点状态。** Cloudflare Tunnel / Tailscale 把连接送到同一 OpenSSH；薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
@@ -35,6 +37,7 @@ Cloudflare SSH 仍未验收。原[分层排障回执](https://github.com/youling
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix console-ui ci --ignore-scripts --no-audit --no-fund
 sh test/join-bootstrap.test.sh
 npm test
 npm run test:python
