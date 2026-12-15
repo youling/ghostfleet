@@ -1,4 +1,4 @@
-// Deterministic static bundle; no package runtime or framework needed for the UI.
+// Package the prebuilt Console and the reviewed Linux assets without a runtime package manager.
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,7 @@ function releaseConfig(args) {
   if (!hasManaged && Object.hasOwn(vars, 'GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256')) {
     throw new Error('MANAGED_BOOTSTRAP_INPUT_REQUIRED');
   }
+  if (Object.hasOwn(vars, 'GHOSTFLEET_ENROLLMENT_CLIENT_SHA256')) throw new Error('ENROLLMENT_CLIENT_PIN_IS_GENERATED');
   const managed = hasManaged ? readManagedBootstrap(args[5], args[7]) : null;
   return { deployment, target, managed };
 }
@@ -164,7 +165,10 @@ function writeReleaseConfig(release, built, assets) {
       ...deployment.vars,
       GHOSTFLEET_INSTALLER_SHA256: built.vars.GHOSTFLEET_INSTALLER_SHA256,
       GHOSTFLEET_BOOTSTRAP_SHA256: built.vars.GHOSTFLEET_BOOTSTRAP_SHA256,
-      ...(release.managed ? { GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256: release.managed.sha256 } : {}),
+      ...(release.managed ? {
+        GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256: release.managed.sha256,
+        GHOSTFLEET_ENROLLMENT_CLIENT_SHA256: built.vars.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256,
+      } : {}),
     },
   };
   const content = JSON.stringify(merged, null, 2) + '\n';
@@ -187,7 +191,7 @@ try {
   process.exit(1);
 }
 
-const ui = ['index.html', 'app.js', 'presence.css', 'shared/console.css', 'shared/appearance.js', 'shared/first-use.js'];
+const ui = ['index.html', 'app.js', 'presence.css', 'enrollment.js', 'enrollment.css', 'shared/console.css', 'shared/appearance.js', 'shared/first-use.js'];
 const files = new Map(ui.map(file => [file, readFileSync(path.join(root, 'console', file))]));
 // Both assets run on Linux. Use their canonical LF bytes on every host.
 const linuxSource = file => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
@@ -207,6 +211,8 @@ const join = Buffer.from(joinText, 'utf8');
 const bootstrapSha256 = sha(join);
 files.set('bootstrap/' + bootstrapSha256 + '.sh', join);
 const managed = release?.managed;
+const client = managed && Buffer.from(linuxSource('scripts/enroll-managed.py'));
+if (client) files.set('bootstrap/' + sha(client) + '.enroll.py', client);
 if (managed) {
   if (managed.sha256 === sha256 || managed.sha256 === bootstrapSha256) {
     console.error('PRESENCE_RELEASE_CONFIG_ERROR MANAGED_BOOTSTRAP_REUSES_REPORTER');
@@ -238,11 +244,12 @@ config.main = '../src/adapters/cloudflare/index.js';
 config.assets.directory = './' + path.relative(out, assets).split(path.sep).join('/');
 config.vars.GHOSTFLEET_INSTALLER_SHA256 = sha256;
 config.vars.GHOSTFLEET_BOOTSTRAP_SHA256 = bootstrapSha256;
+if (client) config.vars.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256 = sha(client);
 if (managed) config.vars.GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256 = managed.sha256;
 writeFileSync(path.join(out, 'wrangler.json'), JSON.stringify(config, null, 2) + '\n');
 writeFileSync(path.join(out, 'installer.json'), JSON.stringify({
   sha256, bytes: script.length, bootstrap_sha256: bootstrapSha256, bootstrap_bytes: join.length,
-  ...(managed ? { managed_bootstrap_sha256: managed.sha256, managed_bootstrap_bytes: managed.body.length } : {}),
+  ...(managed ? { enrollment_client_sha256: sha(client), managed_bootstrap_sha256: managed.sha256, managed_bootstrap_bytes: managed.body.length } : {}),
 }, null, 2) + '\n');
 if (release) {
   try {

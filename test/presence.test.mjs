@@ -212,6 +212,7 @@ test('managed claim is isolated from legacy claims, fails on release drift and i
   assert.equal(shown.lifecycle, 'PROVISIONAL');
   assert.equal(shown.presence, 'ONLINE');
   assert.deepEqual(shown.enrollment, { profile: MANAGED_PROFILE, role: 'managed', ticket_state: 'CONSUMED',
+    ticket_id: delivery.ticket.ticket_id, claimed_at: state.nodes[uid].reporting.registered_at, selection: null, revision: 0,
     expires_at: delivery.ticket.expires_at });
 });
 

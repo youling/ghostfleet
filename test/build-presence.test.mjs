@@ -13,7 +13,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'ghostfleet-build-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const file of ['console', 'scripts/heartbeat.py', 'scripts/join.sh', 'scripts/build-presence.mjs', 'wrangler.jsonc']) {
+  for (const file of ['console', 'scripts/enroll-managed.py', 'scripts/heartbeat.py', 'scripts/join.sh', 'scripts/build-presence.mjs', 'wrangler.jsonc']) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     cpSync(path.join(source, file), path.join(root, file), { recursive: true });
   }
@@ -103,6 +103,11 @@ test('a reviewed managed bootstrap travels with its pin and exact bytes in the i
   assert.equal(manifest.managed_bootstrap_bytes, body.length);
   const file = path.resolve(path.dirname(f.output), config.assets.directory, 'bootstrap', expected + '.managed.sh');
   assert.deepEqual(readFileSync(file), body);
+  const pin = config.vars.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256;
+  assert.equal(pin, manifest.enrollment_client_sha256);
+  const client = readFileSync(path.join(path.dirname(file), pin + '.enroll.py'));
+  assert.equal(hash(client), pin);
+  assert.equal(client.toString(), readFileSync(path.join(source, 'scripts/enroll-managed.py'), 'utf8').replace(/\r\n/g, '\n'));
 });
 
 test('an omitted, mutated or noncanonical managed bootstrap cannot publish a stale pin', t => {

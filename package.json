@@ -3,16 +3,28 @@
   "version": "0.2.0-dev",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22"},
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "node --test test/presence.test.mjs test/panel-access.test.mjs test/panel-access-ui.test.mjs test/publication-guard.test.mjs test/check-presence-release.test.mjs test/build-presence.test.mjs test/endpoint-evidence.test.mjs test/provider-shadow.test.mjs",
+    "pretest": "npm --prefix console-ui run build",
+    "prebuild": "npm --prefix console-ui run build",
+    "test": "node --test test/enrollment-api.test.mjs test/presence.test.mjs test/panel-access.test.mjs test/panel-access-ui.test.mjs test/publication-guard.test.mjs test/check-presence-release.test.mjs test/build-presence.test.mjs test/endpoint-evidence.test.mjs test/provider-shadow.test.mjs",
     "test:python": "python3 -m unittest discover -s test -p 'test_heartbeat.py' && python3 -m unittest discover -s test -p 'test_omv8_phase0.py' && python3 -m unittest discover -s test -p 'test_managed*.py'",
     "test:live": "python3 test/live-presence.py",
     "build": "node scripts/build-presence.mjs",
     "build:managed-host-bootstrap": "node scripts/build-managed-host-bootstrap.mjs",
     "check:publication": "node scripts/publication-guard.mjs"
   },
-  "dependencies": {"jose": "6.2.12"},
-  "devDependencies": {"wrangler": "4.147.0"},
+  "dependencies": {
+    "jose": "6.2.12"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "13.1.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "wrangler": "4.147.0",
+    "yaml": "2.9.1"
+  },
   "license": "AGPL-3.0-only"
 }

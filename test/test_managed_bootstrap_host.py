@@ -40,6 +40,17 @@ class ManagedHostStageTests(unittest.TestCase):
         self.claim = self.mocked(heartbeat, 'post_json', return_value=RECEIPT)
         self.activate = self.mocked(heartbeat, 'install_claimed_reporter')
 
+    def test_short_entry_claim_never_replaces_installed_node(self):
+        direct = {'short_code':'AB23-CD4567', 'bootstrap_sha256':'a'*64}
+        raw = json.dumps(direct).encode()
+        host.install(ORIGIN, raw, b'reporter')
+        self.claim.assert_called_once_with(ORIGIN, '/v1/managed-enrollment/claim', direct)
+        self.config.touch()
+        self.mocked(heartbeat, 'load_config', return_value={'node_uid': UID, 'origin': ORIGIN})
+        with self.assertRaisesRegex(heartbeat.ClientError, 'ALREADY_REGISTERED'):
+            host.install(ORIGIN, raw, b'reporter')
+        self.assertEqual(self.claim.call_count, 1)
+
     def test_preflight_failure_leaves_pairing_and_existing_reporter_intact(self):
         self.preflight.side_effect = heartbeat.ClientError('SYSTEMD_MANAGER_REQUIRED')
         with self.assertRaisesRegex(heartbeat.ClientError, 'SYSTEMD_MANAGER_REQUIRED'):
