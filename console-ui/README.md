@@ -20,11 +20,11 @@ Advanced pairing retains the target-first flow. For reissue or upgrade use the e
 
 ## Identity and progress / 身份与进度
 
-选择云服务器、通用服务器或计算下位机。组件默认值和必选项由控制面提供，只有计算下位机可选 K3s Agent。当前引导只安装心跳上报器。已领取节点可从节点名下方打开“配置身份和组件”，保存期望配置，无须重领票据。遇到版本冲突时关闭编辑并重新打开该节点。选择不会授予控制权限。
+按操作系统区分设备。此入口仅纳管 Linux 下位机，Windows 工作站为主控端。上报器、SSH、Tailscale、自动更新必选。Cloudflare Tunnel 默认勾选，K3s Agent 默认不勾选，两项可独立选择。旧配置仅在保存时转换，保留已有可选项。当前引导只安装心跳上报器。已领取节点可从节点名下方打开“配置身份和组件”，保存期望配置，无须重领票据。遇到版本冲突时关闭编辑并重新打开该节点。选择不会授予控制权限。
 
 签发后，面板按节点 UID 和本次票据跟踪领取与首报。清除短码不影响进度，确认领取后自动清除短码。等待期间每 5 秒刷新，其他情况按常规 30 秒刷新。可从节点名下方重新打开“纳管进度”。实际服务状态只来自领取后的心跳，未接入的组件没有安装回执。
 
-Select a cloud, general server or compute node. Defaults and required components come from the panel. K3s Agent is compute-only. Bootstrap installs only the reporter. After claim, use **Configure identity and components** under the node name to save preferences without a new ticket. Reopen the node after a revision conflict. Preferences grant no controller authority.
+This entry manages Linux nodes only. The Windows workstation is the controller. Reporter, SSH, Tailscale and automatic updates are mandatory. Cloudflare Tunnel defaults on and K3s Agent defaults off. Both are independent options. Editing legacy preferences preserves optional choices on save. Bootstrap installs only the reporter. After claim, use **Configure identity and components** under the node name to save preferences without a new ticket. Reopen the node after a revision conflict. Preferences grant no controller authority.
 
 Progress matches the node UID and current ticket. Clearing delivery keeps progress visible. A confirmed claim clears the code. Polling runs every five seconds while waiting and normally every thirty seconds otherwise. Reopen **Enrollment progress** under the node name. Only post-claim heartbeats supply observed service states. Unintegrated components have no installation receipt.
 

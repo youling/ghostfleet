@@ -84,13 +84,14 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
     return dispatch({ method: 'POST', path: '/v1/managed-enrollment/' + path, body, managedBootstrapSha: sha(asset) }, state);
   }
   await page.fill('#label', 'Synthetic server');
-  assert.equal(await page.locator('#create-ticket').isEnabled(), false);
   const choice = key => page.locator('.gf-selection input[value="' + key + '"]');
-  await choice('server').check();
-  assert.equal(await choice('k3s_agent').isEnabled(), false);
-  assert.equal(await choice('ssh').isEnabled(), false);
-  assert.equal(await choice('tailscale').isEnabled(), false);
-  await choice('compute').check();
+  assert.match(await page.locator('.gf-selection').textContent(), /Linux 下位机/);
+  assert.equal(await page.locator('.gf-selection input:enabled').count(), 2);
+  for (const key of ['reporter','ssh','tailscale','auto_update']) {
+    assert.equal(await choice(key).isEnabled(), false);
+    assert.equal(await choice(key).isChecked(), true);
+  }
+  assert.equal(await choice('k3s_agent').isChecked(), false);
   await choice('k3s_agent').check();
   await choice('cloudflare').uncheck();
   await click('签发短码');
@@ -100,7 +101,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   assert.equal('request_id' in writes[0], false);
   assert.equal(pairReads, 0);
   assert.deepEqual(writes[0].selection, {
-    identity: 'compute', components: ['reporter', 'ssh', 'tailscale', 'auto_update', 'k3s_agent'],
+    identity: 'linux', components: ['reporter', 'ssh', 'tailscale', 'auto_update', 'k3s_agent'],
   });
   const short_code = await page.textContent('#short-code');
   assert.match(short_code, /^[A-Z0-9]{4}-[A-Z0-9]{6}$/);
@@ -139,22 +140,22 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('关闭进度');
   await click('配置身份和组件');
   assert.equal(await choice('k3s_agent').isChecked(), true);
-  await choice('cloud').check();
+  await choice('k3s_agent').uncheck();
   assert.equal(await choice('k3s_agent').isChecked(), false);
   assert.equal(writes.length, 1);
   await click('保存配置');
   await progress.getByText(/已保存期望配置/).waitFor();
   assert.equal(writes[1].revision, 1);
-  assert.equal(writes[1].selection.identity, 'cloud');
+  assert.equal(writes[1].selection.identity, 'linux');
   assert.equal(state.nodes[uid].managed_enrollment.revision, 2);
   assert.equal(Object.keys(state.managed_enrollment_tickets).length, 1);
   await click('关闭进度');
   await click('配置身份和组件');
-  await choice('server').check();
+  await choice('cloudflare').check();
   state.nodes[uid].managed_enrollment.revision++;
   await click('保存配置');
   await page.getByText(/节点配置已变化/).waitFor();
-  assert.equal(state.nodes[uid].managed_enrollment.selection.identity, 'cloud');
+  assert.equal(state.nodes[uid].managed_enrollment.selection.identity, 'linux');
   await click('关闭');
   await click('重发票据');
   await click('复制引导命令');
@@ -168,7 +169,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   assert.equal(writes.at(-1).node_uid, Object.keys(state.nodes)[0]);
   assert.equal(writes.at(-1).request_id, sha('second'));
   assert.equal('mode' in writes.at(-1), false);
-  assert.equal(writes.at(-1).selection.identity, 'cloud');
+  assert.equal(writes.at(-1).selection.identity, 'linux');
   assert.equal(Object.keys(state.nodes).length, 1);
   await click('清除此材料');
   await progress.getByText(/等待目标机领取/).waitFor();
@@ -184,7 +185,6 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await click('刷新请求');
   await page.selectOption('#pairing-request', staleId);
   await page.fill('#label', 'Stale');
-  await choice('server').check();
   await click('签发短码');
   await page.getByText(/引导版本已变更/).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem('ghostfleet:initial-ticket-attempt')), null);
@@ -193,7 +193,6 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   await login(env.GHOSTFLEET_OPERATOR_TOKEN);
   // Lose a committed response, reload and explicitly reconcile the exact body.
   await click('添加节点');
-  await choice('server').check();
   await page.fill('#label', 'Recoverable');
   loseReceipt = true;
   await click('签发短码');
@@ -207,7 +206,7 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
   assert.deepEqual(writes.at(-1), lost);
   assert.equal(lost.mode, 'panel_first');
   assert.equal('request_id' in lost, false);
-  assert.equal(lost.selection.identity, 'server');
+  assert.equal(lost.selection.identity, 'linux');
   assert.equal(Object.keys(state.nodes).length, 2);
   assert.equal(await page.textContent('#short-code'), '');
   const pendingNode = Object.values(state.nodes).find(node => node.label === 'Recoverable');
@@ -229,14 +228,35 @@ test('synthetic browser enrollment, original node reissue, failure and read-only
     body: { profile: lost.profile, request_id: legacyId, attempt_id: crypto.randomUUID(), label: 'Legacy' },
   }, state);
   assert.equal(target('claim', { request_id: legacyId, request_secret: legacySecret, short_code: legacy.data.short_code }).status, 200);
+  const oldTicket = state.managed_enrollment_tickets[legacy.data.ticket.ticket_id];
+  oldTicket.selection = {identity:'cloud',components:['reporter','ssh','tailscale']};
+  const replayOld = attempt_id => dispatch({
+    method:'POST', access:'operator', path:'/v0/enrollment-tickets', managedBootstrapSha:sha(asset),
+    body:{profile:lost.profile, request_id:legacyId, label:'Legacy', attempt_id, selection:oldTicket.selection},
+  }, state);
+  assert.equal(replayOld(oldTicket.attempt_id).data.short_code, null);
+  assert.equal(replayOld(crypto.randomUUID()).data.error, 'INVALID_SELECTION');
   const tickets = Object.keys(state.managed_enrollment_tickets).length;
   await click('刷新');
   await page.getByRole('row').filter({ hasText: 'Legacy' }).getByRole('button', { name: '配置身份和组件' }).click();
-  await choice('server').check();
   await click('保存配置');
   await progress.getByText(/已保存期望配置/).waitFor();
   assert.equal(writes.at(-1).revision, 0);
   assert.equal(Object.keys(state.managed_enrollment_tickets).length, tickets);
+  await click('关闭进度');
+  const previous = state.nodes[legacy.data.ticket.node_uid].managed_enrollment;
+  previous.selection = {identity: 'compute', components: ['reporter', 'ssh', 'tailscale', 'k3s_agent']};
+  await click('刷新');
+  await page.getByRole('row').filter({hasText: 'Legacy'}).getByRole('button', {name: '配置身份和组件'}).click();
+  assert.equal(previous.selection.identity, 'compute');
+  assert.equal(await choice('auto_update').isChecked(), true);
+  assert.equal(await choice('cloudflare').isChecked(), false);
+  assert.equal(await choice('k3s_agent').isChecked(), true);
+  await click('保存配置');
+  await progress.getByText(/已保存期望配置/).waitFor();
+  assert.deepEqual(writes.at(-1).selection, {
+    identity: 'linux', components: ['reporter','ssh','tailscale','auto_update','k3s_agent'],
+  });
   await click('关闭进度');
   await page.selectOption('#language', 'en');
   await click('Add node');

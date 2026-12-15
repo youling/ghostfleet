@@ -4,11 +4,11 @@ import { Button } from './ui/button';
 const labels = {
   zh: {
     locked: '重发沿用此节点的期望配置。领取后可从原节点行单独修改。',
-    title: '配置身份和组件', identity: '节点身份', components: '期望组件', required: '必选', computeOnly: '仅计算下位机',
-    cloud: '云服务器下位机', server: '通用服务器下位机', compute: '计算下位机',
+    title: '配置身份和组件', identity: '操作系统', components: '期望组件', required: '必选', linux: 'Linux 下位机', workstation: 'Windows 工作站是主控端，不在此处纳管。',
+    cloud: 'Linux 下位机（旧配置）', server: 'Linux 下位机（旧配置）', compute: 'Linux 下位机（旧配置）',
     reporter: '心跳上报器', ssh: 'SSH', cloudflare: 'Cloudflare Tunnel', tailscale: 'Tailscale',
     auto_update: '自动更新', k3s_agent: 'K3s Agent',
-    help: '请选择下位机身份。此处不能授予控制端权限。当前引导只安装心跳上报器，其余选择仅记录期望配置。',
+    help: '当前引导只安装心跳上报器，其余选择仅记录期望配置。',
     editHelp: '只更新此节点的期望配置。无需重发短码，不会安装或移除服务，也不会授予控制端权限。',
     unavailable: '无法读取可选配置，请重新连接面板。', save: '保存配置', saved: '已保存期望配置',
     conflict: '节点配置已变化。请关闭后从原节点重新打开，核对最新配置。', uncertain: '未确认保存结果。请重新打开原节点核对，避免覆盖他人更改。',
@@ -26,11 +26,11 @@ const labels = {
   en: {
     locked: 'Reissue preserves this node’s desired configuration. Edit it separately after claim.',
     title: 'Configure identity and components', identity: 'Node identity', components: 'Desired components',
-    required: 'Required', computeOnly: 'Compute nodes only',
-    cloud: 'Cloud server node', server: 'General server node', compute: 'Compute node',
+    required: 'Required', linux: 'Linux managed node', workstation: 'The Windows workstation is the controller and is managed separately.',
+    cloud: 'Linux (legacy)', server: 'Linux (legacy)', compute: 'Linux (legacy)',
     reporter: 'Heartbeat reporter', ssh: 'SSH', cloudflare: 'Cloudflare Tunnel', tailscale: 'Tailscale',
     auto_update: 'Automatic updates', k3s_agent: 'K3s Agent',
-    help: 'Choose a managed node identity. This cannot grant controller authority. Bootstrap installs only the reporter. Other choices record desired configuration.',
+    help: 'Bootstrap installs only the reporter. Other choices record desired configuration.',
     editHelp: 'Update desired configuration without reissuing a code. This does not install or remove services or grant controller authority.',
     unavailable: 'Options unavailable. Reconnect to the panel.', save: 'Save configuration', saved: 'Desired configuration saved',
     conflict: 'Configuration changed. Close and reopen this node to review the latest settings.',
@@ -51,40 +51,30 @@ const labels = {
 export function Selection({ model }) {
   const { selectionOptions: options, selection, busy, editing, selectionNotice } = model;
   const t = labels[model.lang];
-  if (!options) return <p role="alert">{t.unavailable}</p>;
+  if (!options?.identities?.includes('linux')) return <p role="alert">{t.unavailable}</p>;
   const identity = selection?.identity;
   const components = selection?.components ?? options.defaults;
   const blocked = busy || model.lockedPlan || ['conflict', 'uncertain', 'notReady'].includes(selectionNotice);
-  function choose(next, items) {
+  function choose(items) {
     model.select({
-      identity: next,
-      components: options.components.filter(key => (key !== 'k3s_agent' || next === 'compute') &&
-        (options.required.includes(key) || items.includes(key))),
+      identity: 'linux',
+      components: options.components.filter(key => options.required.includes(key) || items.includes(key)),
     });
   }
   return <div className="gf-selection">
+    <strong>{t.linux}</strong>
+    <p>{t.workstation}</p>
     <p>{editing ? t.editHelp : model.lockedPlan ? t.locked : t.help}</p>
-    <fieldset disabled={blocked}>
-      <legend>{t.identity} *</legend>
-      <div className="gf-choices">
-        {options.identities.filter(id => ['cloud', 'server', 'compute'].includes(id)).map(id =>
-          <label key={id}>
-            <input type="radio" name="identity" value={id} checked={identity === id}
-              onChange={() => choose(id, components)} />{t[id]}
-          </label>)}
-      </div>
-    </fieldset>
     <fieldset disabled={blocked}>
       <legend>{t.components}</legend>
       <div className="gf-choices">
-        {options.components.map(key => {
+        {[...options.required, ...options.components.filter(key => !options.required.includes(key))].map(key => {
           const required = options.required.includes(key);
-          const restricted = key === 'k3s_agent' && identity !== 'compute';
           return <label key={key}>
-            <input type="checkbox" value={key} disabled={required || restricted}
+            <input type="checkbox" value={key} disabled={required}
               checked={components.includes(key)} onChange={event =>
-                choose(identity, event.target.checked ? [...components, key] : components.filter(v => v !== key))} />
-            {t[key]}{(required || restricted) && <small>{required ? t.required : t.computeOnly}</small>}
+                choose(event.target.checked ? [...components, key] : components.filter(v => v !== key))} />
+            {t[key]}{required && <small>{t.required}</small>}
           </label>;
         })}
       </div>

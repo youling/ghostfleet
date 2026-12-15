@@ -13,9 +13,9 @@ const ROLES = ['ssh', 'cloudflared', 'tailscaled'];
 export const MANAGED_PROFILE = 'FULL_MANAGED_LOWER_NODE';
 // A deployment preference is not a grant or evidence of installation.
 export const SELECTION_OPTIONS = {
-  identities: ['cloud', 'server', 'compute'],
+  identities: ['linux'],
   components: ['reporter', 'ssh', 'tailscale', 'cloudflare', 'auto_update', 'k3s_agent'],
-  required: ['reporter', 'ssh', 'tailscale'],
+  required: ['reporter', 'ssh', 'tailscale', 'auto_update'],
   defaults: ['reporter', 'ssh', 'tailscale', 'cloudflare', 'auto_update'],
 };
 
@@ -25,8 +25,7 @@ function checkedSelection(value) {
       !opts.identities.includes(value.identity) || !Array.isArray(value.components) ||
       new Set(value.components).size !== value.components.length ||
       !value.components.every(c => opts.components.includes(c)) ||
-      !opts.required.every(c => value.components.includes(c)) ||
-      (value.components.includes('k3s_agent') && value.identity !== 'compute')) reject('INVALID_SELECTION');
+      !opts.required.every(c => value.components.includes(c))) reject('INVALID_SELECTION');
   return { identity: value.identity, components: opts.components.filter(c => value.components.includes(c)) };
 }
 const PAIR = /^[0-9a-f]{64}$/;
@@ -189,7 +188,10 @@ export function dispatch(input, state, now = Date.now()) {
       shape(body, ['label', 'node_uid', 'attempt_id', 'profile', 'request_id', 'restore', 'selection', 'mode'], []);
       const managed = body.profile === MANAGED_PROFILE;
       if (own(body, 'selection') && !managed) reject('INVALID_SELECTION');
-      const selection = own(body, 'selection') ? checkedSelection(body.selection) : undefined;
+      // A response lost before an upgrade can still be reconciled by attempt.
+      // Legacy selections may match an existing immutable ticket, never a new write.
+      const legacy = ['cloud', 'server', 'compute'].includes(body.selection?.identity);
+      const selection = legacy ? body.selection : own(body, 'selection') ? checkedSelection(body.selection) : undefined;
       const restoring = body.restore === true;
       if (own(body, 'restore') && (!restoring || !body.node_uid || managed ||
           own(body, 'label') || own(body, 'attempt_id'))) reject('INVALID_RESTORE_REQUEST');
@@ -226,6 +228,7 @@ export function dispatch(input, state, now = Date.now()) {
           return ok(delivery);
         }
       }
+      if (legacy) reject('INVALID_SELECTION');
       if (body.label !== undefined && (!label || body.label.length > 80 || /[\x00-\x1f\x7f]/.test(body.label))) reject('INVALID_LABEL');
       if (!body.node_uid && !label) reject('LABEL_REQUIRED');
       const uid = body.node_uid ?? 'node-' + randomUUID();

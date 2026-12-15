@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GhostFleet managed enrollment
-  version: 1.0.0
+  version: 2.0.0
   description: |
     Panel operations run on the operator origin. Target operations run on a separate node origin.
     Never forward operator credentials to the node origin. No redirects, no query parameters.
@@ -157,6 +157,7 @@ paths:
                               oneOf:
                                 - {type: 'null'}
                                 - {$ref: '#/components/schemas/Selection'}
+                                - {$ref: '#/components/schemas/PriorSelection'}
                             ticket_state: {enum: [ISSUED, CONSUMED, EXPIRED, REVOKED, LOCKED]}
                             expires_at: {type: string, format: date-time}
         default: {$ref: '#/components/responses/Failure'}
@@ -368,11 +369,12 @@ components:
     Component:
       enum: [reporter, ssh, tailscale, cloudflare, auto_update, k3s_agent]
     Selection:
+      description: Linux managed role only. Cloudflare and K3s Agent are independent options. A selection alone grants no authority.
       type: object
       additionalProperties: false
       required: [identity, components]
       properties:
-        identity: {enum: [cloud, server, compute]}
+        identity: {const: linux}
         components:
           type: array
           uniqueItems: true
@@ -381,17 +383,19 @@ components:
             - contains: {const: reporter}
             - contains: {const: ssh}
             - contains: {const: tailscale}
-      if:
-        properties:
-          components: {contains: {const: k3s_agent}}
-      then:
-        properties:
-          identity: {const: compute}
+            - contains: {const: auto_update}
+    PriorSelection:
+      description: Read-only legacy preferences. Save as linux to adopt the current policy.
+      type: object
+      required: [identity, components]
+      properties:
+        identity: {enum: [cloud, server, compute]}
+        components: {type: array, items: {$ref: '#/components/schemas/Component'}}
     SelectionOptions:
       type: object
       required: [identities, components, required, defaults]
       properties:
-        identities: {type: array, items: {enum: [cloud, server, compute]}}
+        identities: {type: array, items: {const: linux}}
         components: {type: array, items: {$ref: '#/components/schemas/Component'}}
         required: {type: array, items: {$ref: '#/components/schemas/Component'}}
         defaults: {type: array, items: {$ref: '#/components/schemas/Component'}}

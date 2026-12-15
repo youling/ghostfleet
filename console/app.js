@@ -5,7 +5,7 @@ const copy = {
   zh: { subtitle:'首次纳管与心跳状态 · 远程会话仍由原生 OpenSSH 提供', login:'连接控制面', connect:'连接', disconnect:'断开', refresh:'刷新',
     enterCode:'在目标机输入短码', enterHelp:'执行上方短命令，域名会自动带入。按提示只输入完整短码（含连字符）。输入时字符可见。请勿把短码写入命令。',
     configure:'配置身份和组件', progress:'纳管进度', invalidSelection:'配置无效，请检查身份和组件。',
-    identity:{cloud:'云服务器下位机',server:'通用服务器下位机',compute:'计算下位机'}, reported:'已收到首报',
+    identity:{linux:'Linux 下位机',cloud:'Linux 下位机',server:'Linux 下位机',compute:'Linux 下位机'}, reported:'已收到首报',
     changed:'引导版本已变更，未签发短码。请重新连接面板，复制新命令并在目标机发起全新配对。已有节点请从原节点行重发。',
     expired:'该配对请求已失效，未签发短码。请在目标机重新发起配对。',
     credential:'这里只接受 GhostFleet Operator / Read 访问令牌，不是 Cloudflare 或 SSH 凭据。令牌仅留在页面内存。',
@@ -31,7 +31,7 @@ const copy = {
   en: { subtitle:'Enrollment and presence · native OpenSSH remains the session transport', login:'Connect to control plane', connect:'Connect', disconnect:'Disconnect', refresh:'Refresh',
     enterCode:'Enter the code on the target', enterHelp:'Run the short command above. The domain is supplied automatically. Enter only the full code, including the hyphen, when prompted. Characters are visible as you type. Keep the code out of the command.',
     configure:'Configure identity and components', progress:'Enrollment progress', invalidSelection:'Check the selected identity and components.',
-    identity:{cloud:'Cloud server node',server:'General server node',compute:'Compute node'}, reported:'First report received',
+    identity:{linux:'Linux managed node',cloud:'Linux managed node',server:'Linux managed node',compute:'Linux managed node'}, reported:'First report received',
     changed:'Bootstrap changed. No code issued. Reconnect, copy the new command and start a fresh pairing on the target. For existing nodes, reissue from the original row.',
     expired:'Request no longer available. No code issued. Restart pairing on the target.',
     credential:'Use a GhostFleet Operator / Read token, not a Cloudflare or SSH credential. It stays only in page memory.',
@@ -104,7 +104,13 @@ function openEnrollment(node = null, configure = false) {
   panelFirst = !node;
   entryUrl = null;
   selectionNotice = '';
-  selection = node?.enrollment?.selection ?? null;
+  const saved = node?.enrollment?.selection;
+  selection = saved ?? null;
+  if (selectionOptions?.identities?.includes('linux') && (!saved || configure)) {
+    const items = saved?.components ?? selectionOptions.defaults;
+    selection = { identity: 'linux', components: selectionOptions.components.filter(key =>
+      selectionOptions.required.includes(key) || items.includes(key)) };
+  }
   tracking = null;
   $('enrollment-profile').value = MANAGED_PROFILE;
   $('pairing-request').value = '';
@@ -207,7 +213,7 @@ function controls() {
   const open = enrollmentOpen || Boolean(ticketAttempt);
   const existing = target?.node_uid ?? ticketAttempt?.node_uid;
   $('enroll-form').hidden = editing || access !== 'operator' || (enhanced && (!open || !$('delivery').hidden));
-  if (enhanced && managed && !ticketAttempt && (!selection?.identity || !selectionOptions)) $('create-ticket').disabled = true;
+  if (enhanced && managed && !ticketAttempt && (!selection?.identity || !selectionOptions || (!existing && !$('label').value.trim()))) $('create-ticket').disabled = true;
   $('enrollment-profile').hidden = enhanced;
   $('managed-domain').hidden ||= enhanced;
   $('pairing-request').hidden ||= (enhanced && (!managed || panelFirst || Boolean(ticketAttempt)));
@@ -382,7 +388,7 @@ async function makeTicket(node, upgrade = false) {
     if ((!node || managed) && !ticketAttempt) saveTicketAttempt({
       ...(node ? { node_uid: node.node_uid } : { label: $('label').value.trim() }), attempt_id: crypto.randomUUID(),
       ...(managed ? { profile: MANAGED_PROFILE, ...(direct ? { mode: 'panel_first' } : { request_id: requestId }),
-        ...(selection ? { selection } : {}) } : {}),
+        ...(selection?.identity === 'linux' ? { selection } : {}) } : {}),
     });
     const request = ticketAttempt ?? { node_uid: node.node_uid, restore: true };
     const data = await api('/v0/enrollment-tickets','POST',request);
@@ -548,6 +554,7 @@ $('enroll-form').addEventListener('submit',e=>{
   e.preventDefault();
   if (!$('enroll-form').hidden) makeTicket(ticketAttempt ? null : target, target && target.enrollment?.profile !== MANAGED_PROFILE);
 });
+$('label').addEventListener('input', controls);
 $('enrollment-profile').addEventListener('change',controls);
 $('pairing-request').addEventListener('change',render);
 $('hide-delivery').addEventListener('click',()=>{ clearDelivery(); controls(); });

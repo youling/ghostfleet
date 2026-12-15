@@ -16,9 +16,9 @@ On a repeat run, a matching local origin, intact install manifest and files, ena
 
 ## 节点选择与回执 / Selection and status
 
-签发前选云服务器、通用服务器或计算下位机。目标配置来自 `selection_options`。必选上报器、SSH 和 Tailscale，Cloudflare 与自动更新默认勾选，K3s Agent 仅限计算下位机。既有已领取节点可用 `setEnrollmentSelection(node_uid, selection, revision)` 补选，无需重发。冲突后重新读取节点。选择不授予控制权，也不安装组件。按本次票据与领取时间核对新心跳。短码输入时可见，终端录屏和旁观者可看到它。不要转发短码。
+按操作系统区分设备。此入口仅纳管 Linux 下位机，Windows 工作站为主控端。上报器、SSH、Tailscale、自动更新必选。Cloudflare Tunnel 默认勾选，K3s Agent 默认不勾选，两项可独立选择。旧配置仅在保存时转换，保留已有可选项。既有已领取节点可用 `setEnrollmentSelection(node_uid, selection, revision)` 补选，无需重发。冲突后重新读取节点。选择不授予控制权，也不安装组件。按本次票据与领取时间核对新心跳。短码输入时可见，终端录屏和旁观者可看到它。不要转发短码。
 
-Before issue, choose cloud, general server or compute and the desired components from `selection_options`. Reporter, SSH and Tailscale are required. Cloudflare and updates default on. Only compute may select K3s Agent. Existing claimed identities can set preferences with their current revision without reissuing. Reload on conflict. Selection confers no permissions and installs nothing. Match the current ticket and a report at or after its claim. Terminal input is visible to observers and recordings. Do not share the code.
+This entry manages Linux nodes only. The Windows workstation is the controller. Reporter, SSH, Tailscale and automatic updates are mandatory. Cloudflare Tunnel defaults on and K3s Agent defaults off. Both are independent options. Editing legacy preferences preserves optional choices on save. Existing claimed identities can set preferences with their current revision without reissuing. Reload on conflict. Selection confers no permissions and installs nothing. Match the current ticket and a report at or after its claim. Terminal input is visible to observers and recordings. Do not share the code.
 
 ## 操作员与目标机
 
@@ -42,7 +42,7 @@ const guide = await api.getManagedEnrollmentGuide();
 // Present guide.command on a trusted terminal. Wait for the target's matching ID.
 const pairs = await api.listManagedEnrollmentRequests();
 // An operator selects the complete ID after comparison. Preserve this intent for reconciliation.
-const selection = {identity: 'cloud', components: guide.selection_options.defaults};
+const selection = {identity: 'linux', components: guide.selection_options.defaults};
 const intent = {label, request_id: selectedId, attempt_id: crypto.randomUUID(), selection};
 const delivery = await api.issueEnrollmentTicket(intent);
 // Show delivery.short_code once via a private channel. A replay returns null.

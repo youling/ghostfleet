@@ -62,6 +62,9 @@ function check(container, data) {
 test('OpenAPI headless round trip through Worker, state transaction, replay and first report', async () => {
   const {call, send, operator, reader, store} = fixture();
   const guide = await call(guidePath, 200);
+  assert.deepEqual(guide.selection_options.identities, ['linux']);
+  assert.deepEqual(guide.selection_options.required, ['reporter','ssh','tailscale','auto_update']);
+  assert.deepEqual(guide.selection_options.defaults, ['reporter','ssh','tailscale','cloudflare','auto_update']);
   assert.equal(store.size, 0);
   assert.ok(!guide.command.includes(operator));
   assert.ok([guide.client.url, guide.client.sha256, guide.artifact.sha256].every(x => guide.command.includes(x)));
@@ -75,13 +78,13 @@ test('OpenAPI headless round trip through Worker, state transaction, replay and 
   assert.deepEqual(await call(pairing, 200, {request_id}), first);
   assert.equal((await call(pending, 200)).requests[0].request_id, request_id);
   const issue = '/v0/enrollment-tickets';
-  const selection = {identity:'cloud', components:guide.selection_options.defaults};
+  const selection = {identity:'linux', components:guide.selection_options.defaults};
   const intent = {label: 'example', profile: guide.profile, request_id, attempt_id: randomUUID(), selection};
   await call(issue, 403, intent, reader);
   const issued = await call(issue, 201, intent);
   const replay = await call(issue, 200, intent);
   assert.equal(replay.short_code, null);
-  await call(issue, 409, {...intent, selection:{...selection, identity:'server'}});
+  await call(issue, 409, {...intent, selection:{...selection, components:[...selection.components, 'k3s_agent']}});
   const edit = '/v0/nodes/{node_uid}/enrollment-selection', uid = issued.ticket.node_uid;
   await call(edit, 409, {revision:1,selection}, operator, uid);
   assert.deepEqual(issued.ticket, replay.ticket);
@@ -107,7 +110,7 @@ test('OpenAPI headless round trip through Worker, state transaction, replay and 
   assert.equal(current.enrollment.ticket_id, issued.ticket.ticket_id);
   assert.equal(current.enrollment.claimed_at, current.registered_at);
   assert.deepEqual(current.enrollment.selection, selection);
-  const update = {revision:1, selection:{identity:'compute', components:[...selection.components,'k3s_agent']}};
+  const update = {revision:1, selection:{identity:'linux', components:[...selection.components,'k3s_agent']}};
   await call(edit, 403, update, reader, uid);
   await call(edit, 401, update, receipt.reporting_token, uid);
   const updated = await call(edit, 200, update, operator, uid);
@@ -152,15 +155,17 @@ test('operator may add preferences to an old claimed UID, never promote or repla
   });
   await call('/v1/managed-enrollment/claim', 200, {request_secret, request_id, short_code});
   const path = '/v0/nodes/{node_uid}/enrollment-selection';
-  const components = ['reporter','ssh','tailscale'];
-  for (const invalid of [{identity:'controller',components}, {identity:'cloud',components:['ssh']},
-    {identity:'cloud',components:[...components,'k3s_agent']}, {identity:'server',components:[...components,'shell']}]) {
+  const components = ['reporter','ssh','tailscale','auto_update'];
+  for (const invalid of [{identity:'controller',components}, {identity:'windows',components},
+    {identity:'linux',components:components.filter(x => x !== 'tailscale')},
+    {identity:'linux',components:components.filter(x => x !== 'auto_update')},
+    {identity:'linux',components:[...components,'shell']}]) {
     const r = await send(panel + path.replace('{node_uid}',ticket.node_uid), {method:'POST',
       headers:{authorization:'Bearer ' + operator,'content-type':'application/json'},
       body:JSON.stringify({revision:0,selection:invalid})});
     assert.equal((await r.json()).error, 'INVALID_SELECTION');
   }
-  const selection = {identity:'cloud',components};
+  const selection = {identity:'linux',components};
   assert.equal((await call(path, 200, {revision:0, selection}, operator, ticket.node_uid)).revision, 1);
   const {nodes} = await call('/v0/nodes', 200);
   assert.equal(nodes.length, 1);
@@ -182,7 +187,7 @@ test('panel-first entry is node-only, bound to a new identity and a single-use s
   assert.notEqual((await send(panel + '/enroll.sh')).status, 200);
   const issue = '/v0/enrollment-tickets', claim = '/v1/managed-enrollment/claim';
   const intent = {mode:'panel_first', label:'new server', attempt_id:randomUUID(), profile:guide.profile,
-    selection:{identity:'cloud',components:guide.selection_options.defaults}};
+    selection:{identity:'linux',components:guide.selection_options.defaults}};
   await call(issue, 403, intent, reader);
   const first = await call(issue, 201, intent);
   assert.match(first.short_code, /^[0-9A-Z]{4}-[0-9A-Z]{6}$/);
