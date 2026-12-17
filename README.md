@@ -42,6 +42,8 @@ flowchart TD
 
 [Runner](runner/README.md)提供可选的 ARC/K3s CI 计算、节点容量和任务文件交接。
 
+[K3s 高可用恢复](k3s/ha/README.md)说明已有成员如何在对端缺席时重启，以及如何验证投票与调度。
+
 ## 主干 v1 开发与验证
 
 ```sh
@@ -60,6 +62,8 @@ npm run test:live
 **Native SSH transport, lightweight enrollment and presence.** Tailnet nodes prefer verified full MagicDNS names for OpenSSH. Cloudflare Tunnel can provide an independently authorized route. A thin panel registers nodes, issues reporting-only credentials and shows last-seen plus local service observations. Python standard-library oneshots run under systemd and diagnostics stay in journald. See [identity and addressing defaults](docs/REMOTE_ACCESS.md#identity-and-addressing-defaults).
 
 [Runner](runner/README.md#english) adds optional ARC/K3s compute, node capacity controls and CI file handoff.
+
+[K3s HA recovery](k3s/ha/README.md#english) covers existing-member restart, peer isolation and scheduling checks.
 
 As checked on 2026-11-28, the latest candidate is Draft #143 at `4b2a039dc6bce169d8b00ecd34736017df1732db`, version `0.3.0~rc3`. It has bounded source/isolated acceptance, not a completed live release. [DELIVERY](docs/DELIVERY.md) links the exact operations guide, PR lineage and remaining owner-specific evidence. Main still contains the v1 implementation; the development commands above apply to that baseline. Follow the pinned candidate guide when building or testing RC3.
 
