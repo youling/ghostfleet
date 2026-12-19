@@ -14,7 +14,13 @@
 
 5. 在隔离环境轮换每个站点作为唯一可用站点，停用其他站点及共享控制面依赖，验收原路由真实新任务、唯一分配、日志、制品、回收及恢复后的并发上限。保留 GitHub 回执。回退时先将目标池 minRunners/maxRunners 均设为 0，排空并确认注销，再按原 context 卸载本次池，保留共用资源。
 
+### 按任务需求分配
+
+可在计划顶层加 `"tiers": {"ci-build": {"cpu_millis": 4000, "memory_mib": 12288, "storage_mib": 32768}}`。站点的三项上限都达到门槛才会添加该标签。普通任务使用公共路由，构建使用 `runs-on: ci-build`。先验证各站实际余量、标签匹配和独立出口。上限不保证可用量。没有合格站点时构建等待，禁止自动降档。
+
 ## English
+
+An optional top-level `tiers` map (example above) adds a capability label only when all three site limits meet its floors. Use the common route for ordinary jobs and `runs-on: ci-build` for builds. Verify headroom, routing and independent egress at each site. Limits do not reserve capacity. Builds wait when no eligible site survives.
 
 Two connected voters can sustain a three-member control plane. Keep etcd quorum intact when one remains. To keep CI available on any surviving eligible host, provision a separate local execution environment on each, for example an isolated single-node K3s VM with local storage. The installer targets existing clusters. GitHub assigns jobs across active ARC pools without a preferred order. Reconcile claimed work by run, attempt, job and effects before retrying. Running processes cannot migrate.
 

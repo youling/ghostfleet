@@ -5,11 +5,28 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from render_node_pools import GITHUB_ORIGIN, GITHUB_SCOPE, NODE_NAME, RUNNER_GROUP, pool_options
+from render_node_pools import GITHUB_ORIGIN, GITHUB_SCOPE, NODE_NAME, RESOURCES, RUNNER_GROUP, pool_options
+
+
+def capability_labels(plan, sites, selected):
+    tiers = plan.get("tiers", {})
+    if not isinstance(tiers, dict):
+        raise ValueError("Expected a mapping of labels to resource floors")
+    reserved = {plan["route"], *(site["pool"] for site in sites)}
+    labels = []
+    for label, floor in tiers.items():
+        if not isinstance(label, str) or not NODE_NAME.fullmatch(label) or label in reserved:
+            raise ValueError("Invalid or reserved tier label")
+        if (not isinstance(floor, dict) or set(floor) != set(RESOURCES)
+                or any(type(v) is not int or v <= 0 for v in floor.values())):
+            raise ValueError("Expected positive CPU, memory and storage floors")
+        if all(selected["limits"][key] >= minimum for key, minimum in floor.items()):
+            labels.append(label)
+    return labels
 
 
 def site_options(plan, pool, cluster_uid=None):
-    if not isinstance(plan, dict) or set(plan) != {"scope", "route", "routing", "sites"}:
+    if not isinstance(plan, dict) or set(plan) - {"tiers"} != {"scope", "route", "routing", "sites"}:
         raise ValueError("Expected scope, route, routing and sites")
     scope, route, routing, sites = (plan[k] for k in ("scope", "route", "routing", "sites"))
     if not isinstance(scope, str) or not GITHUB_SCOPE.fullmatch(scope):
@@ -57,6 +74,9 @@ def site_options(plan, pool, cluster_uid=None):
     if routing == "shared-name":
         values["runnerScaleSetName"] = route
         del values["scaleSetLabels"]
+    labels = capability_labels(plan, sites, site)
+    if labels:
+        values.setdefault("scaleSetLabels", []).extend(labels)
     if organization:
         values["runnerGroup"] = site["group"]
     values["githubConfigUrl"] = f"{GITHUB_ORIGIN}/{scope}"

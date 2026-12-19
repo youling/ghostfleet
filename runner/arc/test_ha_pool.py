@@ -52,6 +52,25 @@ class IndependentPoolTests(unittest.TestCase):
             self.assertEqual(values["scaleSetLabels"], [BASE_POOL])
             self.assertNotIn("runnerGroup", values)
 
+    def test_tiers_require_all_three_dimensions(self):
+        build = self.sites[1]["limits"].copy()
+        self.plan["tiers"] = {"build": build, "light": self.sites[0]["limits"]}
+        for routing in ("shared-name", "shared-label"):
+            self.plan["routing"] = routing
+            common = [BASE_POOL] if routing == "shared-label" else []
+            self.assertEqual(site_options(self.plan, "ci-b")["scaleSetLabels"], common + ["build", "light"])
+            for field in build:
+                self.sites[2]["limits"] = build.copy()
+                self.sites[2]["limits"][field] -= 1
+                self.assertEqual(site_options(self.plan, "ci-c")["scaleSetLabels"], common + ["light"])
+
+    def test_reject_malformed_or_colliding_tiers(self):
+        for name, floor in (("ci-a", self.sites[0]["limits"]), (BASE_POOL, self.sites[1]["limits"]),
+                            ("build", {}), ("build", dict(self.sites[0]["limits"], memory_mib=True))):
+            self.plan["tiers"] = {name: floor}
+            with self.assertRaises(ValueError):
+                site_options(self.plan, "ci-b")
+
     def test_secret_reference_cannot_inject_helm_settings(self):
         self.sites[0]["secret"] = "app\nmaxRunners=10"
         with self.assertRaises(ValueError):

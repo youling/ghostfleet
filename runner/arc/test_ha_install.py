@@ -55,6 +55,12 @@ if [[ $5 == apply || $5 == upgrade ]]; then echo "$5" >> writes; fi
         self.assertEqual((self.root / "original").read_text().strip(), "cluster-b")
         self.assertEqual((self.root / "writes").read_text().splitlines(), ["apply", "upgrade", "upgrade"])
 
+    def test_tier_labels_round_trip_through_chart(self):
+        self.plan["tiers"] = {"light": self.plan["sites"][0]["limits"],
+                              "build": self.plan["sites"][1]["limits"]}
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_wrong_target_and_overrides_never_write(self):
         for env in ({"HELM_KUBEAPISERVER": "other"}, {"HELM_KUBETOKEN": "dummy"},
                     {"HELM_KUBEINSECURE_SKIP_TLS_VERIFY": "true"}, {"TARGET_UID": "other"}):
