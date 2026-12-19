@@ -63,7 +63,9 @@ if [[ $5 == apply || $5 == upgrade ]]; then echo "$5" >> writes; fi
                 self.assertFalse((self.root / "writes").exists())
 
     def test_rendered_type_changes_never_write(self):
-        for field, value in (("route", "123"), ("secret", "123"), ("group", "true")):
+        for field, value in (("route", "123"), ("secret", "123"), ("group", "true"),
+                             ("route", "1e3"), ("secret", "1e3"), ("group", "1e3"),
+                             ("group", "Y"), ("node", "0o10")):
             with self.subTest(field=field):
                 (self.root / "original").write_text("cluster-a")
                 container = self.plan if field == "route" else self.plan["sites"][0]
