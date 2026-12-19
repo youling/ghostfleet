@@ -31,7 +31,7 @@ else:
 
 
 class TestFixed(unittest.TestCase):
-    def setup_slot(self, data=b"normal", runtime=10):
+    def setup_slot(self, data=b"normal", runtime=10, cancel_window=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = self.root = Path(tmp.name)
@@ -43,6 +43,8 @@ class TestFixed(unittest.TestCase):
                       input_sha256=f.digest(data), launcher_sha256=f.digest(LAUNCHER),
                       route="offline", budget="fixture", runtime_seconds=runtime,
                       submit_until=now+40, observe_until=now+60, dispatch_enabled=True)
+        if cancel_window:
+            self.p["cancel_until"] = now + 55
         self.save()
         self.spec = f.prepare(root)
 
@@ -209,6 +211,63 @@ class TestFixed(unittest.TestCase):
         with patch.object(f.time, "time", return_value=self.p["observe_until"]):
             with self.assertRaisesRegex(ValueError, "EXPIRED"):
                 self.call("status")
+
+    def test_cancel_window_is_explicit_and_bound(self):
+        self.setup_slot(b"wait", cancel_window=True)
+        generation = self.call("start")["generation"]
+        self.wait_tree()
+        with patch.object(f.time, "time", return_value=self.p["submit_until"]):
+            with self.assertRaisesRegex(ValueError, "EXPIRED"):
+                self.call("start")
+            with self.assertRaisesRegex(ValueError, "DENIED"):
+                self.call("cancel", "b")
+            self.assertEqual(self.call("cancel")["generation"], generation)
+        self.assertEqual(self.wait("CANCELLED")["active_processes"], 0)
+        self.assertEqual((self.root / "count").read_bytes(), b"1")
+        with patch.object(f.time, "time", return_value=self.p["cancel_until"]):
+            with self.assertRaisesRegex(ValueError, "EXPIRED"):
+                self.call("cancel")
+            self.assertEqual(self.call("status")["state"], "CANCELLED")
+
+    def test_legacy_cancel_not_extended_and_changed_profile_conflicts(self):
+        self.setup_slot()
+        with patch.object(f.time, "time", return_value=self.p["submit_until"]):
+            with self.assertRaisesRegex(ValueError, "EXPIRED"):
+                self.call("cancel")
+        self.p["cancel_until"] = self.p["observe_until"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "CONFLICT"):
+            self.call("cancel")
+        for invalid in (True, "1", self.p["submit_until"] - 1, self.p["observe_until"] + 1):
+            self.p["cancel_until"] = invalid
+            self.save()
+            with self.assertRaisesRegex(ValueError, "BOUNDS"):
+                self.call("cancel")
+
+    def test_outer_host_shutdown_is_unknown_not_retried(self):
+        from job_tree import Tree
+        self.setup_slot(b"wait")
+        request = dict(protocol=f.PROTOCOL, action="start", operation_id="op-1", spec_digest=self.spec)
+        code = ("import fixed,json,sys,time; assert sys.stdin.buffer.read(1)==b'G'; "
+                "fixed.invoke(sys.argv[1], 'a', json.loads(sys.argv[2])); time.sleep(20)")
+        with Tree() as host:
+            client = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.root), json.dumps(request)],
+                                      stdin=subprocess.PIPE, cwd=Path(__file__).parent)
+            try:
+                with client.stdin:
+                    host.attach(client)
+                    client.stdin.write(b"G")
+                self.wait_tree()
+                host.stop()
+                self.assertEqual(host.active(), 0)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+                client.wait(timeout=5)
+        # Job accounting can reach zero before Windows releases the byte lock.
+        self.assertEqual(self.wait("UNKNOWN")["reason"], "owner_not_confirmed")
+        self.assertFalse(self.call("start")["retry_submit"])
+        self.assertEqual((self.root / "count").read_bytes(), b"1")
 
     def test_timeout(self):
         self.setup_slot(b"wait", 1)

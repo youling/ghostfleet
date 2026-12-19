@@ -49,7 +49,7 @@ def executor_id():
 
 def policy(root):
     p = json.loads((root / "profile.json").read_bytes())
-    require(set(p) == FIELDS, "PROFILE")
+    require(isinstance(p, dict) and set(p) in (FIELDS, FIELDS | {"cancel_until"}), "PROFILE")
     for key in FIELDS - {"dispatch_enabled", "runtime_seconds", "observe_until", "submit_until"}:
         require(isinstance(p[key], str) and re.fullmatch(r"[a-zA-Z0-9_:.-]{1,160}", p[key]), "PROFILE")
     for key in ("launcher_sha256", "input_sha256", "executor"):
@@ -58,6 +58,10 @@ def policy(root):
     require(type(p["dispatch_enabled"]) is bool and all(
         type(p[k]) is int for k in ("runtime_seconds", "submit_until", "observe_until"))
         and 1 <= p["runtime_seconds"] <= 3600 and 0 < p["submit_until"] <= p["observe_until"], "BOUNDS")
+    # Old profiles keep both their exact digest and their original deadline.
+    if "cancel_until" in p:
+        require(type(p["cancel_until"]) is int and
+                p["submit_until"] <= p["cancel_until"] <= p["observe_until"], "BOUNDS")
     binding = {k: v for k, v in p.items() if k != "dispatch_enabled"}
     return p, digest(canonical(binding))
 
@@ -151,7 +155,10 @@ def invoke(root, principal, request, *, expected_generation=None):
     def authorize():
         p, spec = policy(root)
         require(principal == p["observer" if observe else "submitter"], "DENIED")
-        require(time.time() < p["observe_until" if observe else "submit_until"], "EXPIRED")
+        deadline = p["observe_until" if observe else "submit_until"]
+        if action == "cancel":
+            deadline = p.get("cancel_until", deadline)
+        require(time.time() < deadline, "EXPIRED")
         require(request["operation_id"] == p["operation_id"], "OPERATION")
         require(request["spec_digest"] == spec, "CONFLICT")
         if expected_generation is not None:

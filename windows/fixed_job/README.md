@@ -32,3 +32,13 @@ A trusted adapter supplies the protected directory and authenticated principal t
 A durable reservation precedes the one-shot monitor. The gate waits for job assignment and a running receipt. Reconnect to the original operation and digest. A missing owner yields UNKNOWN, never an automatic retry. Cancellation or timeout of a running tree requires verified zero active processes. A lease does not prove application progress. To withdraw, atomically disable dispatch, cancel within the original window, verify effects and retain evidence before removing access.
 
 Live use requires authenticated distinct subjects, owner-protected files without reparse points, isolated credentials, private state, read-only evidence access and an approved launcher enforcing route and budget. This library does not sandbox a malicious same-account process. Verify disconnect behavior in the actual transport. External effects, reboot recovery and Harness continuity require independent evidence.
+
+### 取消期限与宿主生命周期 / Cancellation and host lifetime
+
+可选整数 cancel_until 为预约时显式批准的 Unix 秒截止值，纳入规格摘要，满足 submit_until ≤ cancel_until ≤ observe_until。未提供时保留原提交截止值。仅原提交主体在取消期内可取消原代次，停派后不能新开任务。若需覆盖全部运行时间，签发时给取消与观察预留足够时间。已签规格不可原地续期。
+
+外部请求与实际执行宿主应分离。监控继承请求进程的外层 Windows Job 时，宿主关闭可能终止整棵进程树。此时只读查回 UNKNOWN，不重派，不表示会话续接。上线前以实际宿主验证断开客户端仍可查回，并分别验证宿主终止。不得通过脱离系统 Job 绕过管理。
+
+The optional integer cancel_until is a digest-bound Unix deadline between the submission and observation deadlines, inclusive. Omission keeps the original submission deadline. Only the original submitter may cancel before that deadline. Allow time for cancellation and observation when provisioning. Never extend an existing reservation in place.
+
+The execution host must outlive the request. An outer Windows Job can stop an inherited monitor and its children. Reconcile UNKNOWN without resubmission. Test client loss and host loss separately on the actual transport. Do not break away from host supervision.
