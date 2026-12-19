@@ -28,13 +28,26 @@ pool=ghostfleet-trusted-ci
 github_origin=https://github.com
 controller_values=(-n "$control" -f "$package/controller.yaml")
 scale_set_values=(-n "$runners" -f "$package/scale-set.yaml" -f "$package/pool-static.yaml")
+kube_args=()
 if [[ $mode == *-ha ]]; then
   pool=$4
   # Verify the local destination without contacting any other cluster.
   plan_args=()
   if [[ $mode == install-ha ]]; then
     [[ -n $5 ]] || usage
-    uid=$(kubectl --context "$5" get namespace kube-system -o jsonpath='{.metadata.uid}')
+    # A Helm-only API, identity or TLS override would bypass the kubectl check.
+    if [[ -n ${!HELM_KUBE*} ]]; then
+      echo 'Remove HELM_KUBE* overrides before installing an independent pool' >&2
+      exit 2
+    fi
+    umask 077
+    scratch=$(mktemp -d)
+    trap 'rm -f -- "$scratch/config"; rmdir -- "$scratch"' EXIT
+    kubectl --context "$5" config view --raw --minify --flatten > "$scratch/config"
+    [[ -s $scratch/config ]] || exit 2
+    kube_args=(--kubeconfig "$scratch/config")
+    export KUBECONFIG="$scratch/config"
+    uid=$(kubectl "${kube_args[@]}" --context "$5" get namespace kube-system -o jsonpath='{.metadata.uid}')
     plan_args+=(--cluster-uid "$uid")
   fi
   options=$(python3 -B "$package/ha_pool.py" "${plan_args[@]}" -- "$3" "$pool")
@@ -44,6 +57,8 @@ if [[ $mode == *-ha ]]; then
     scale_set_values+=(--set-json "$option")
   done
   mode=${mode%-ha}
+  helm template "$pool" "$scale_set_chart" "${scale_set_values[@]}" |
+    python3 -B "$package/verify_pool.py" "${settings[@]:1}"
 else
   scope=$3
   secret_ref=$4
@@ -76,11 +91,11 @@ done
 [[ -n $context ]] || usage
 
 # The cluster owner prepares namespaces, the Secret reference and both egress policies.
-kubectl --context "$context" -n "$runners" get networkpolicy "$runner_egress" -o name
-kubectl --context "$context" -n "$control" get networkpolicy "$control_egress" -o name
-kubectl --context "$context" -n "$runners" get secret "$secret_ref" -o name
-kubectl --context "$context" apply -f "$package/isolation.yaml"
-helm --kube-context "$context" upgrade --install "$control" "$controller_chart" \
+kubectl "${kube_args[@]}" --context "$context" -n "$runners" get networkpolicy "$runner_egress" -o name
+kubectl "${kube_args[@]}" --context "$context" -n "$control" get networkpolicy "$control_egress" -o name
+kubectl "${kube_args[@]}" --context "$context" -n "$runners" get secret "$secret_ref" -o name
+kubectl "${kube_args[@]}" --context "$context" apply -f "$package/isolation.yaml"
+helm "${kube_args[@]}" --kube-context "$context" upgrade --install "$control" "$controller_chart" \
   "${controller_values[@]}" --wait --timeout 3m
-helm --kube-context "$context" upgrade --install "$pool" "$scale_set_chart" \
+helm "${kube_args[@]}" --kube-context "$context" upgrade --install "$pool" "$scale_set_chart" \
   "${scale_set_values[@]}" --wait --timeout 3m
