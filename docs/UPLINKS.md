@@ -71,3 +71,7 @@ Keep independent receipts private. Missing checks block acceptance without disab
 In a disposable Linux lab with namespaces, bonding, iproute2 and ping, run `sh test/uplink-lab.sh` as root.
 Only the physical-device inventory is simulated. The kernel links, failover and bidirectional packets are real.
 This exercise does not test providers or persistent boot configuration.
+
+采样前后复核物理口或承载它的逻辑口的全局地址、接口编号、前缀和可用状态。变化返回 UNKNOWN。忽略地址顺序、租约倒计时和无关虚拟口的地址变化。地址只在本机比较，不上报。
+
+The local check compares global addresses, interface indices, prefixes and eligibility twice for each physical port or its master. Changes yield UNKNOWN. Address ordering, lease countdowns and unrelated virtual address changes are ignored. Address values stay local.

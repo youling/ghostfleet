@@ -590,11 +590,26 @@ def uplink_snapshot(expected=(), sys_net=Path('/sys/class/net')):
                          for row in ip(flag, 'route', 'show', 'default')]
                 for family, flag in [('inet', '-4'), ('inet6', '-6')]}
 
+    def address_sample(owners):
+        # A lease countdown and row ordering are not address transitions.
+        result = {}
+        for row in ip('address', 'show'):
+            name = row['ifname']
+            if name not in owners:
+                continue
+            if name in result:
+                raise ValueError
+            fields = ('family', 'local', 'prefixlen', 'scope', 'tentative', 'dadfailed', 'deprecated')
+            items = [{k: a.get(k) for k in fields} for a in row['addr_info'] if a.get('scope') == 'global']
+            result[name] = dict(ifindex=row['ifindex'], addr_info=sorted(items, key=json.dumps))
+        return result
+
     try:
         hardware, devices, routes = inventory(), links(), defaults()
-        addresses = {row['ifname']: row for row in ip('address', 'show')}
+        owners = {devices[name].get('master') or name for name in hardware}
+        addresses = address_sample(owners)
         # Check again across the sample. A cable move must not splice two paths.
-        if hardware != inventory() or devices != links() or routes != defaults():
+        if hardware != inventory() or devices != links() or routes != defaults() or addresses != address_sample(owners):
             return {}
         ports = hardware | set(expected)
         return {name: uplink_state(name, devices, addresses, routes) if name in hardware else 'MISSING'

@@ -26,14 +26,19 @@ class Uplinks(unittest.TestCase):
                      for row in self.links]
         self.routes = [dict(dst='default', dev='p0')]
 
-    def sample(self, expected=(), after_links=None):
+    def sample(self, expected=(), after_links=None, between_addresses=None):
+        first = True
         def run(cmd, **options):
             self.assertEqual(cmd[:2], ['/usr/sbin/ip', '-j'])
             self.assertEqual(cmd[3:], {'-4': ['route', 'show', 'default'],
                                        '-6': ['route', 'show', 'default'],
                                        '-d': ['link', 'show'], 'address': ['show']}[cmd[2]])
-            if cmd[2] == 'address' and after_links is not None:
-                after_links()
+            nonlocal first
+            if cmd[2] == 'address':
+                callback = after_links if first else between_addresses
+                first = False
+                if callback:
+                    callback()
             return subprocess.CompletedProcess(cmd, 0, json.dumps({
                 '-4': self.routes, '-6': [], '-d': self.links, 'address': self.addr
             }[cmd[2]]))
@@ -76,6 +81,25 @@ class Uplinks(unittest.TestCase):
         self.links[2]['linkinfo'] = dict(info_kind='bridge', info_data=data)
         ports = self.sample(after_links=lambda: data.update(hello_timer=19))
         self.assertEqual(ports, {'p0': 'ROUTE_CANDIDATE', 'p1': 'NO_DEFAULT'})
+
+    def test_racing_address_or_eligibility_change_invalidates_sample(self):
+        entry = self.addr[0]['addr_info'][0]
+        original = entry.copy()
+        for field, value in [('local', 'changed'), ('prefixlen', 24), ('tentative', True),
+                             ('deprecated', True), ('dadfailed', True), ('scope', 'link')]:
+            with self.subTest(field=field):
+                entry.clear()
+                entry.update(original)
+                self.assertEqual(self.sample(between_addresses=lambda: entry.update({field: value})), {})
+
+    def test_countdowns_reordering_and_overlay_churn_are_ignored(self):
+        items = self.addr[0]['addr_info']
+        items.append(dict(family='inet6', scope='global', local='other', valid_life_time=100))
+        def refresh():
+            items[1].update(valid_life_time=99, preferred_life_time=50)
+            items.reverse()
+            self.addr[2]['addr_info'].clear()
+        self.assertEqual(self.sample(between_addresses=refresh)['p0'], 'ROUTE_CANDIDATE')
 
     def test_racing_carrier_and_bond_changes_still_invalidate_sample(self):
         self.assertEqual(self.sample(after_links=lambda: self.links[0].update(flags=['UP'])), {})
