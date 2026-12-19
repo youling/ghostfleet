@@ -26,12 +26,14 @@ class Uplinks(unittest.TestCase):
                      for row in self.links]
         self.routes = [dict(dst='default', dev='p0')]
 
-    def sample(self, expected=()):
+    def sample(self, expected=(), after_links=None):
         def run(cmd, **options):
             self.assertEqual(cmd[:2], ['/usr/sbin/ip', '-j'])
             self.assertEqual(cmd[3:], {'-4': ['route', 'show', 'default'],
                                        '-6': ['route', 'show', 'default'],
                                        '-d': ['link', 'show'], 'address': ['show']}[cmd[2]])
+            if cmd[2] == 'address' and after_links is not None:
+                after_links()
             return subprocess.CompletedProcess(cmd, 0, json.dumps({
                 '-4': self.routes, '-6': [], '-d': self.links, 'address': self.addr
             }[cmd[2]]))
@@ -68,6 +70,25 @@ class Uplinks(unittest.TestCase):
         self.assertEqual(self.sample(), {'p1': 'ROUTE_CANDIDATE', 'p0': 'STANDBY'})
         data['mode'] = 'other'
         self.assertEqual(set(self.sample().values()), {'UNKNOWN'})
+
+    def test_unrelated_bridge_timer_does_not_invalidate_physical_ports(self):
+        data = {'hello_timer': 20}
+        self.links[2]['linkinfo'] = dict(info_kind='bridge', info_data=data)
+        ports = self.sample(after_links=lambda: data.update(hello_timer=19))
+        self.assertEqual(ports, {'p0': 'ROUTE_CANDIDATE', 'p1': 'NO_DEFAULT'})
+
+    def test_racing_carrier_and_bond_changes_still_invalidate_sample(self):
+        self.assertEqual(self.sample(after_links=lambda: self.links[0].update(flags=['UP'])), {})
+        self.links[0]['flags'] = ['UP', 'LOWER_UP']
+        data = dict(mode='active-backup', active_slave='p0')
+        bond = dict(ifname='bond0', ifindex=4, flags=['UP', 'LOWER_UP'])
+        self.addr.append(dict(**bond, addr_info=self.addr[0]['addr_info']))
+        self.links.append(dict(**bond, linkinfo=dict(info_kind='bond', info_data=data)))
+        for port in self.links[:2]:
+            port['master'] = 'bond0'
+        self.routes[0]['dev'] = 'bond0'
+        self.assertEqual(self.sample(after_links=lambda: data.update(active_slave='p1')), {})
+        self.assertEqual(self.sample(after_links=lambda: data.update(mode='other')), {})
 
     def test_missing_hardware_and_race(self):
         self.assertEqual(self.sample(['p2'])['p2'], 'MISSING')

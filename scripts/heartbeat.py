@@ -571,8 +571,18 @@ def uplink_snapshot(expected=(), sys_net=Path('/sys/class/net')):
         return {path.name for path in sys_net.iterdir() if (path / 'device').exists()}
 
     def links():
-        return {row['ifname']: {k: row.get(k) for k in ('ifindex', 'master', 'flags', 'linkinfo')}
-                for row in ip('-d', 'link', 'show')}
+        # ip -d also reports changing counters and timers. Compare only
+        # link identity, state and the bonding fields used by uplink_state.
+        result = {}
+        for row in ip('-d', 'link', 'show'):
+            link = {k: row.get(k) for k in ('ifindex', 'master', 'flags')}
+            info = row.get('linkinfo') or {}
+            if info.get('info_kind') == 'bond':
+                data = info.get('info_data', {})
+                link['linkinfo'] = {'info_kind': 'bond', 'info_data': {
+                    k: data.get(k) for k in ('mode', 'active_slave')}}
+            result[row['ifname']] = link
+        return result
 
     def defaults():
         # Ignore the ticking lifetime of IPv6 router advertisements.
