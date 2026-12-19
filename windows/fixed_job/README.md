@@ -2,6 +2,14 @@
 
 离线候选。无远程入口、安装器、队列、提权或常驻服务。使用普通用户的 Windows x64 CPython 3.14 标准库。在仓库根执行 `python -B -W error::ResourceWarning -m unittest discover -s windows/fixed_job -v`。测试只运行临时目录的合成脚本，包含真实 Windows Job Object 子进程树。
 
+## 传输适配 / Transport adapter
+
+在受保护的本地配置中保存 `adapter.Binding(root, node_uid, operation_id, spec_digest, generation)`。后两项取自首次准备和初始回执，丢失后禁止从请求或替换目录重新推断。在受信进程内部调用 `adapter.exchange(binding, authenticate, body)`，接收最多 1024 字节 UTF-8 JSON，返回 JSON 字节。每次由传输层重新认证，回调返回独立主体、实际目标 UID 和当前允许动作集合组成的三元组，拒绝时返回 None。禁止把客户端自报的主体、目录、路由或预算传给回调。路由、预算引用和会话代次已经绑定在规格中，其实际执行仍须由获准的启动器证明。
+
+丢失回复时，独立观察者用相同 operation_id 和 spec_digest 调 status，再调 read 核对同一代次和结果摘要。仅 read 返回成功结果引用。UNKNOWN 保留现场，禁止自动重投。DENIED 表示本次请求未获受理，不能推断之前的请求未运行。
+
+Persist the slot, verified target, operation, prepared spec digest and original receipt generation outside the request. Call `exchange` once per bounded frame. On every call the authenticated channel supplies a fresh tuple of actor, target UID and permitted action set, or None. Bind identity and permissions to that channel. Never use a caller-selected profile or directory. Reconnect as the independent observer and use status/read on the same operation and digest. UNKNOWN requires reconciliation. DENIED says nothing about earlier attempts. Only read yields successful result references. Local socket-pair tests exercise dropped replies with synthetic identities, without deploying a listener or verifying live authentication, model budget or session continuity.
+
 ## 本地接口与信任边界
 
 - 唯一保管方按一个 Work、一个目标、一个操作预置独占的本机 NTFS 目录。一次性调用 `prepare(root)` 建立 state 和代次并返回规格摘要。同键始终映射到同一目录。不得按用户输入拼路径、复制状态、回放旧快照或丢失回执后重新初始化。

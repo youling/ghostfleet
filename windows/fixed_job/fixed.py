@@ -139,7 +139,7 @@ def snapshot(root, spec):
     return r
 
 
-def invoke(root, principal, request):
+def invoke(root, principal, request, *, expected_generation=None):
     """principal comes from the authenticated transport, never from request."""
     root = Path(root).resolve(strict=True)
     require(set(request) == {"protocol", "action", "operation_id", "spec_digest"}
@@ -154,6 +154,11 @@ def invoke(root, principal, request):
         require(time.time() < p["observe_until" if observe else "submit_until"], "EXPIRED")
         require(request["operation_id"] == p["operation_id"], "OPERATION")
         require(request["spec_digest"] == spec, "CONFLICT")
+        if expected_generation is not None:
+            current = receipt(root, spec)
+            require(current["generation"] == expected_generation and current.get("protocol") == PROTOCOL
+                    and all(current.get(k) == p[k] for k in ("node_uid", "operation_id", "session_generation")),
+                    "STALE")
         return p, spec
 
     p, spec = authorize()
