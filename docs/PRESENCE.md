@@ -2,6 +2,8 @@
 
 [添加节点与无界面客户端 / Add node and headless API](../api/README.md)
 
+[纳管必验项：逐口冷启动、换线与双通道读回 / Required per-uplink checks](UPLINKS.md)
+
 ### 现有 Reporter 与正式版 FULLY_MANAGED 的关系（2026-11-22）
 
 本文描述的现有 `join.sh` / Python installer 仍然只负责 GhostFleet reporter、systemd timer 和 heartbeat；它**不会**配置 SSH、Provider、DCR 或 Root helper。这是 ADR004 的既有轻量子能力，不能因 ADR007 的产品决策就误报已经升级。
