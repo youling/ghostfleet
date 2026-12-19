@@ -39,7 +39,10 @@ if ($user.User.Value -ne $req.sid -or (Get-Process -Id $PID).SessionId -ne $req.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location -LiteralPath (Split-Path -LiteralPath $req.path)
 & "$PSHOME\pwsh.exe" -NoProfile -NonInteractive -File $req.path 1> "$PSScriptRoot\stdout" 2> "$PSScriptRoot\stderr"
-[IO.File]::WriteAllText("$PSScriptRoot\exit", [string]$LASTEXITCODE)
+if ($null -eq $LASTEXITCODE) { exit 42 }
+[IO.File]::WriteAllText("$PSScriptRoot\exit.pending", "exit=$LASTEXITCODE;done")
+[IO.File]::Move("$PSScriptRoot\exit.pending", "$PSScriptRoot\exit")
+exit 0
 '@ | Set-Content -LiteralPath "$dir\run.ps1"
     $action = New-ScheduledTaskAction -Execute $pwsh -WorkingDirectory $dir -Argument '-NoProfile -NonInteractive -File .\run.ps1'
     $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
@@ -60,9 +63,10 @@ Set-Location -LiteralPath (Split-Path -LiteralPath $req.path)
         if ($info.LastTaskResult -eq 41) { throw 'DESKTOP_IDENTITY_MISMATCH' }
         throw "DESKTOP_OUTCOME_UNKNOWN:$($info.LastTaskResult)"
     }
+    $exitCode = & "$PSScriptRoot/Read-DesktopExit.ps1" -Path "$dir\exit" -TaskResult $info.LastTaskResult
     [Console]::Out.Write([IO.File]::ReadAllText("$dir\stdout"))
     [Console]::Error.Write([IO.File]::ReadAllText("$dir\stderr"))
-    exit [int][IO.File]::ReadAllText("$dir\exit")
+    exit $exitCode
 } finally {
     try {
         if ($registered) {
@@ -72,7 +76,7 @@ Set-Location -LiteralPath (Split-Path -LiteralPath $req.path)
     } finally {
         # Stopping a task can return before Windows has released its streams.
         $cleanup = [Diagnostics.Stopwatch]::StartNew()
-        foreach ($file in 'input.json','run.ps1','stdout','stderr','exit') {
+        foreach ($file in 'input.json','run.ps1','stdout','stderr','exit.pending','exit') {
             $path = Join-Path $dir $file
             while (Test-Path -LiteralPath $path) {
                 try { [IO.File]::Delete($path) }

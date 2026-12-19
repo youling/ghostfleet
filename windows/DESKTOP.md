@@ -27,3 +27,7 @@ pwsh.exe -NoProfile -File .\windows\Test-InDesktop.ps1
 ~~~
 
 在已登录的普通权限桌面测试会话错配、中文读回、标准错误、退出码和超时。Local checks do not establish SSH, cloud-agent or MCP reachability.
+
+退出回执由包装任务先写临时文件，再同目录原子改名。包装任务非零退出、标记缺失或损坏返回 DESKTOP_OUTCOME_UNKNOWN。运行 Test-DesktopExit.ps1 可离线验证。按需启动不依赖计划任务的 ExecutionTimeLimit 保证终止。需要可靠查回或子树清理时，不得把此短任务入口用作持久工头宿主。
+
+The wrapper atomically publishes a complete exit marker. Missing, damaged or unsuccessful wrapper evidence means an unknown outcome. Run Test-DesktopExit.ps1 offline. Do not rely on ExecutionTimeLimit for on-demand tasks or use this short-task helper as a durable worker host.
