@@ -81,9 +81,18 @@ function Install-Package([string]$Release, $Pin, [string]$Target) {
     }
 }
 
+function Get-PointerStatus($Release, $Digest) {
+    if ($null -eq $Release) { return 'NONE' }
+    if (!$catalog.versions.Contains($Release)) { return 'RETIRED' }
+    if ($null -eq $Digest) { return 'LEGACY' }
+    if ($Digest -cne $catalog.versions[$Release].executable) { return 'CHANGED' }
+    return 'PINNED'
+}
+
 $report = [ordered]@{
     component='TraceScalpel'; action=$Action; preferred=$catalog.preferred
     active=$null; previous=$null; changed=$false; checked=$false
+    active_sha256=$null; previous_sha256=$null; active_pin='NONE'; previous_pin='NONE'
 }
 if ($Action -eq 'Status' -and ![IO.Directory]::Exists($DataRoot)) {
     $report | ConvertTo-Json -Compress
@@ -98,13 +107,22 @@ try {
     Assert-RegularPath $statePath
     if ([IO.File]::Exists($statePath)) {
         $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+        if ($state -isnot [Collections.IDictionary]) { throw 'BAD_STATE' }
         foreach ($field in 'active','previous') {
-            if (!$state.Contains($field)) { throw 'BAD_STATE' }
-            if ($null -ne $state[$field]) { [void](Get-Pin $state[$field]) }
-            $report[$field] = $state[$field]
+            $versionValue = $state[$field]
+            $hash = $state["${field}_sha256"]
+            if (!$state.Contains($field) -or
+                ($null -ne $versionValue -and ($versionValue -isnot [string] -or
+                  $versionValue -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z')) -or
+                ($null -ne $hash -and (!$versionValue -or $hash -isnot [string] -or
+                  $hash -cnotmatch '\A[a-f0-9]{64}\z'))) { throw 'BAD_STATE' }
+            $report[$field] = $versionValue
+            $report["${field}_sha256"] = $hash
+            $report["${field}_pin"] = Get-PointerStatus $versionValue $hash
         }
     }
     $targetVersion = $report.active
+    $targetHash = $report.active_sha256
     switch ($Action) {
         'Install' {
             [Console]::Error.WriteLine('Reverse-engineering tool. Authorized use only. Protect the controller. Read windows/README.md.')
@@ -113,12 +131,17 @@ try {
         'Rollback' {
             if (!$report.previous) { throw 'NO_PREVIOUS_VERSION' }
             $targetVersion = $report.previous
+            $targetHash = $report.previous_sha256
         }
-        'Disable' { $targetVersion = $null }
+        'Disable' { $targetVersion = $null; $targetHash = $null }
     }
     if ($Action -notin 'Status','Disable') {
         if (!$targetVersion) { throw 'COMPONENT_INACTIVE' }
         $pin = Get-Pin $targetVersion
+        if ($Action -ne 'Install' -and $targetHash -and $targetHash -cne $pin.executable) {
+            throw 'PIN_CHANGED'
+        }
+        $targetHash = $pin.executable
         $target = Join-Path $DataRoot "$($pin.executable).exe"
         Assert-RegularPath $target
         if ($Action -eq 'Install') {
@@ -134,10 +157,19 @@ try {
         $report.checked = $true
         if ($Action -eq 'SelfTest') { $report.fixtureEvents = Invoke-TraceScalpel @probe -Fixture }
     }
-    if ($targetVersion -ne $report.active) {
-        $report.previous = $report.active
+    # Do not silently migrate legacy state during read-only checks.
+    if ($Action -in 'Install','Disable','Rollback' -and
+        ($targetVersion -ne $report.active -or $targetHash -cne $report.active_sha256)) {
+        if ($targetVersion -ne $report.active -or $report.active_sha256) {
+            $report.previous = $report.active
+            $report.previous_sha256 = $report.active_sha256
+            $report.previous_pin = $report.active_pin
+        }
         $report.active = $targetVersion
-        $next = @{active=$report.active;previous=$report.previous} | ConvertTo-Json -Compress
+        $report.active_sha256 = $targetHash
+        $report.active_pin = Get-PointerStatus $targetVersion $targetHash
+        $next = @{active=$report.active;previous=$report.previous
+                  active_sha256=$report.active_sha256;previous_sha256=$report.previous_sha256} | ConvertTo-Json -Compress
         $tmp = Join-Path $DataRoot "$([guid]::NewGuid()).json"
         try {
             [IO.File]::WriteAllText($tmp, $next)

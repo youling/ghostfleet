@@ -37,3 +37,9 @@ Run the commands above from the repository root. Installation warnings go to std
 - `Rollback` rechecks the previous installed version before switching. The first install has no fallback. If damaged, repair with `Install -Version <pinned-version>`. A failed update does not promote a candidate. Reconcile timeouts before retrying. Check again after any competing writer exits.
 - `Disable` clears the active pointer. Cached files and OS permissions remain. Run `Install` to enable again. Follow the security notice for suspected compromise.
 - Run `Test-Contract.ps1` for synthetic contract checks and `Test-TraceScalpel.ps1` for isolated Windows lifecycle tests. Optionally supply both official ZIPs via `-PackageDirectory`.
+
+### 指针与退役 / Pointer retirement
+
+查看 active_pin 和 previous_pin。NONE 表示没有指针，LEGACY 表示旧格式缺少摘要，RETIRED 表示锁表已移除该版本，CHANGED 表示记录的摘要与当前锁表不符，PINNED 表示指针摘要和当前锁表一致。Status 不执行程序，无法证明文件完整。旧指针可用当前获准的版本显式 Install 迁移。未获准或摘要变更的指针不能直接 Check、自检或 Rollback。核验后显式安装获准制品方可切换。Disable 不依赖旧锁条目。超时尝试停止进程树并等待主进程，结果仍未知，重试前须另验子进程和副作用。
+
+Inspect active_pin and previous_pin. NONE means absent, LEGACY has no recorded digest, RETIRED has no current pin, CHANGED disagrees with the pin, and PINNED matches the recorded digest only. Status does not check the file. Explicit Install verifies the reviewed build and records its digest. Retired or mismatched pointers cannot be executed by Check, SelfTest or Rollback. Disable needs no old pin. A timeout attempts tree cleanup and waits briefly for the parent. Reconcile descendants and effects before retrying.

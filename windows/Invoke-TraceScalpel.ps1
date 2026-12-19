@@ -29,7 +29,10 @@ function Invoke-TraceScalpel {
         $proc.StandardInput.WriteLine($request)
         $proc.StandardInput.Close()
         if (!$proc.WaitForExit(15000)) {
-            $proc.Kill()
+            # Best-effort descendant cleanup. A root exit cannot prove that
+            # detached children or effects are gone. Never retry the operation.
+            try { $proc.Kill($true) } catch { }
+            [void]$proc.WaitForExit(3000)
             throw 'TIMEOUT_OUTCOME_UNKNOWN'
         }
         if ($proc.ExitCode -ne 0 -or !$response.Wait(2000) -or !$diagnostics.Wait(2000)) {

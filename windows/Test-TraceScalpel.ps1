@@ -65,6 +65,28 @@ try {
     Assert-Result ((Invoke-TestAction Check).active -eq $old.Version) 'damaged previous rejected'
     $r = Invoke-TestAction Install $new
     Assert-Result ($r.active -eq $new.Version -and $r.checked) 'repair'
+    $statePath = Join-Path $root 'active.json'
+    $hash = $pins.versions[$new.Version].executable
+    Assert-Result ($r.active_pin -eq 'PINNED' -and $r.active_sha256 -ceq $hash) 'digest persisted'
+    [IO.File]::WriteAllText($statePath, '{"active":"0.1.1","previous":"9.9.9"}')
+    $r = Invoke-TestAction Status
+    Assert-Result ($r.active_pin -eq 'LEGACY' -and $r.previous_pin -eq 'RETIRED') 'read legacy and retired previous'
+    Assert-Rejected { Invoke-TestAction Rollback } 'UNREVIEWED_VERSION'
+    $r = Invoke-TestAction Install $new
+    Assert-Result ($r.active_sha256 -ceq $hash -and $r.previous -eq '9.9.9') 'explicit migration'
+    $mismatch = @{active='0.1.1';previous='0.1.0';active_sha256=('a'*64)} | ConvertTo-Json
+    [IO.File]::WriteAllText($statePath, $mismatch)
+    Assert-Result ((Invoke-TestAction Status).active_pin -eq 'CHANGED') 'pin mismatch reported'
+    Assert-Rejected { Invoke-TestAction Check } 'PIN_CHANGED'
+    Assert-Result ([IO.File]::ReadAllText($statePath) -ceq $mismatch) 'no implicit migration'
+    $r = Invoke-TestAction Install $new
+    Assert-Result ($r.active_sha256 -ceq $hash -and $r.previous_pin -eq 'CHANGED') 'retain old digest on explicit install'
+    Assert-Rejected { Invoke-TestAction Rollback } 'PIN_CHANGED'
+    [IO.File]::WriteAllText($statePath, '{"active":"9.9.9","previous":null}')
+    Assert-Result ((Invoke-TestAction Status).active_pin -eq 'RETIRED') 'retired status'
+    Assert-Rejected { Invoke-TestAction Check } 'UNREVIEWED_VERSION'
+    Assert-Result ((Invoke-TestAction Disable).previous_pin -eq 'RETIRED') 'disable retired'
+    Assert-Result ((Invoke-TestAction Install $new).checked) 'repair after retirement'
     $r = Invoke-TestAction Disable
     Assert-Result (!$r.active -and $r.changed) 'disable'
     Assert-Rejected { Invoke-TestAction SelfTest } 'COMPONENT_INACTIVE'
