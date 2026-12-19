@@ -1,0 +1,25 @@
+{
+  "scope": "example-owner",
+  "route": "ghostfleet-trusted-ci",
+  "routing": "shared-name",
+  "sites": [
+    {
+      "pool": "ci-a", "node": "ci-worker-a", "group": "CI A",
+      "cluster_uid": "00000000-0000-4000-8000-000000000001", "secret": "ci-app-a",
+      "requests": {"cpu_millis": 250, "memory_mib": 512, "storage_mib": 1024},
+      "limits": {"cpu_millis": 2000, "memory_mib": 4096, "storage_mib": 16384}
+    },
+    {
+      "pool": "ci-b", "node": "ci-worker-b", "group": "CI B",
+      "cluster_uid": "00000000-0000-4000-8000-000000000002", "secret": "ci-app-b",
+      "requests": {"cpu_millis": 500, "memory_mib": 1024, "storage_mib": 2048},
+      "limits": {"cpu_millis": 4000, "memory_mib": 12288, "storage_mib": 32768}
+    },
+    {
+      "pool": "ci-c", "node": "ci-worker-c", "group": "CI C",
+      "cluster_uid": "00000000-0000-4000-8000-000000000003", "secret": "ci-app-c",
+      "requests": {"cpu_millis": 250, "memory_mib": 512, "storage_mib": 1024},
+      "limits": {"cpu_millis": 2000, "memory_mib": 4096, "storage_mib": 16384}
+    }
+  ]
+}
