@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -39,6 +40,18 @@ class ManagedHostStageTests(unittest.TestCase):
         self.paths = self.mocked(host, 'check_install_paths')
         self.claim = self.mocked(heartbeat, 'post_json', return_value=RECEIPT)
         self.activate = self.mocked(heartbeat, 'install_claimed_reporter')
+
+    def test_host_warns_after_claim_without_reissuing(self):
+        with patch.object(sys, 'argv', ['host', '--origin', ORIGIN]), \
+                patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(RAW))), \
+                patch.object(sys, 'stdout', io.StringIO()) as out, \
+                patch.object(sys, 'stderr', io.StringIO()) as err, \
+                patch.object(heartbeat, 'uplink_snapshot', return_value={'p1': 'ADMIN_DOWN'}):
+            self.assertEqual(host.main(b'reporter'), 0)
+            self.assertIn('REPORTER_STARTED', out.getvalue())
+            self.assertIn('ADMIN_DOWN', err.getvalue())
+            self.assertNotIn(RECEIPT['reporting_token'], err.getvalue())
+            self.claim.assert_called_once()
 
     def test_short_entry_claim_never_replaces_installed_node(self):
         direct = {'short_code':'AB23-CD4567', 'bootstrap_sha256':'a'*64}

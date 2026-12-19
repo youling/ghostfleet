@@ -94,6 +94,7 @@ def main(reporter_source):
     try:
         install(args.origin, sys.stdin.buffer.read(1025), reporter_source)
         print('GF_MANAGED_HOST_STAGE_OK REPORTER_STARTED')
+        heartbeat.uplink_notice(stream=sys.stderr)
         return 0
     except heartbeat.ClientError as error:
         print('GF_MANAGED_HOST_ERROR ' + str(error), file=sys.stderr)

@@ -258,6 +258,7 @@ def main():
             trusted = first_use(domain, pin)
             if panel_first and already_reporting(origin_for(domain)):
                 print('GF_ENROLL_UNCHANGED REPORTER_RECENT_SUCCESS')
+                print('切换网口后请逐口复验 TS 和 CF。Recheck both transports on each uplink after a change.')
                 print('已在此控制端登记，本机近期上报成功。未做更改。请在面板原节点配置身份和组件。')
                 print('Already registered here. Recent local report succeeded. No changes. Configure the existing node in the panel.')
                 return 0
@@ -270,6 +271,7 @@ def main():
             lambda identifier: print('请在面板选择此配对请求 / Select this pairing request in the Panel: ' + identifier),
             trusted=trusted, expected_pin=pin, panel_first=panel_first)
         print('设备已配对，心跳上报器已启动。请在面板核对首报与组件状态。')
+        print('请逐口复验 TS 和 CF。Verify both transports on every approved uplink.')
         print('本步骤未安装 Tailscale、Cloudflare 或 K3s，也未授予远程控制权限。')
         print('Paired. Reporter started. Check first heartbeat and components in the Console.')
         print('This step does not install Tailscale, Cloudflare or K3s or grant remote control.')
