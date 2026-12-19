@@ -6,6 +6,8 @@
 
 ## 架构总览
 
+Windows 离线候选 / Windows offline candidate · [单个固定作业与断线查回 / Single fixed job and reconciliation](windows/fixed_job/README.md)
+
 下图为 `DERIVED` 导航，来源是 [ADR004](docs/adr/004-lightweight-enrollment-presence.md)。实线表示当前组件接口，不表示某个实例已验收。详细边界见[架构导航](docs/ARCHITECTURE.md)。
 
 ```mermaid
