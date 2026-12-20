@@ -1,0 +1,9 @@
+<QueryList>
+  <!-- Windows Event Forwarding subscription query. Access to raw events stays private. -->
+  <Query Id="0">
+    <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4624 or EventID=4625 or EventID=4648 or EventID=4672 or EventID=4719 or EventID=4720 or EventID=4732 or EventID=4697)]]</Select>
+    <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1100 or EventID=1102)]]</Select>
+    <Select Path="System">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and EventID=104]]</Select>
+    <Select Path="OpenSSH/Operational">*</Select>
+  </Query>
+</QueryList>

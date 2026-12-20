@@ -1,5 +1,7 @@
 # GhostFleet
 
+新版 [Windows 工作站纳管基线与安全日志 / Windows enrollment and event triage](windows/baseline/README.md) 包含管理设备核验、只读检查与事件转发筛选条件。
+
 **原生 SSH 远控，轻量纳管与节点状态。** 已入网设备优先通过核验过的完整 MagicDNS 名接入 OpenSSH，Cloudflare Tunnel 可作为独立授权的入口。薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。参见[默认身份与寻址](docs/REMOTE_ACCESS.md#默认身份与寻址)。
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
