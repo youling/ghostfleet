@@ -88,4 +88,3 @@ print(sys.stdin.read() if sys.argv[1]=='stdin' else pathlib.Path(sys.argv[-1]).r
         self.save()
         with self.assertRaisesRegex(ValueError,"EXPIRED"):
             self.invoke(dict(self.req,operation_id="test-002"))
-

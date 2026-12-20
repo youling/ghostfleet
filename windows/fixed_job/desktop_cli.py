@@ -192,4 +192,3 @@ if __name__ == "__main__":
     argv, feed = json.loads(payload)
     data = Path("input.txt").read_bytes() if feed else b""
     sys.exit(subprocess.run(argv, input=data, shell=False).returncode)
-
