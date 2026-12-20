@@ -29,6 +29,8 @@ jobs:
         run: npm test
       - name: Python client regressions
         run: npm run test:python
+      - name: Windows admission and security event fixtures
+        run: pwsh -NoProfile -File windows/baseline/test.ps1
       - name: Deterministic installer and Console build
         run: npm run build
       - name: Real local Worker and Durable Object integration
