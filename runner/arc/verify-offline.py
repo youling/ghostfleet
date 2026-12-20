@@ -11,8 +11,8 @@ SCALE_SET = "ghostfleet-trusted-ci"
 NAME_PREFIX = "r2-offline-"
 ELIGIBILITY = "ghostfleet.node-restriction.kubernetes.io/runner"
 HOSTNAME = "kubernetes.io/hostname"
-RUNNER_MANIFEST = "sha256:4037925f16bd0626196684aff1853dabd242675c82efe08f0a2d376694738d19"
-RUNNER_CONFIG = "sha256:f4b47c53d613154d683b06399dfd116546da8583e364cdb8763ec78d9c758a86"
+RUNNER_MANIFEST = "sha256:f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7"
+RUNNER_CONFIG = "sha256:1b3597b353ebdc4c0d6375466cac041002a7992ff930df123ca28632af28964c"
 OFFLINE_CHECK = r"""
 test "$(id -u)" = 1001
 test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
@@ -105,7 +105,7 @@ def verify_case(template, suffix, command, condition, node=None):
         need(actual_condition == condition,
              f"{name}: {actual_condition}, exit {exit_code}; logs:\n{logs}")
         if condition == "Complete":
-            need(exit_code == 0 and "2.338.2" in logs and "RUNNER_OFFLINE_CHECK_OK" in logs, logs)
+            need(exit_code == 0 and "2.339.1" in logs and "RUNNER_OFFLINE_CHECK_OK" in logs, logs)
         else:
             need(exit_code == 42, f"unexpected failure {exit_code}")
         print(json.dumps({"job": name, "pod_uid": pod["metadata"]["uid"],
