@@ -1,5 +1,8 @@
 # 阶段交付 / Staged delivery
 
+首次接入和重装涉及 K3s 时，下载前先做[发行资产缓存检查](K3S_ASSETS.md)。
+For K3s enrollment and recovery, [check existing release assets](K3S_ASSETS.md) before downloading.
+
 | 字段 / Field | 值 / Value |
 | --- | --- |
 | 文档性质 / Classification | `DERIVED`：交付条件与依赖导航，不是状态数据库 / Delivery criteria and dependency navigation, not a status database |
