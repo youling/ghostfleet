@@ -31,7 +31,10 @@ recovery channel. Windows needs a separate native rollout.
 1. Provision a reviewed, dedicated **public** binary OpenPGP release keyring
    at `/etc/ghostfleet/presence-release.gpg` through trusted host provisioning.
    The file must belong to root and must not allow group or other writes.
-   Install the distribution's `gpgv`. Never fetch the verification key from
+   Use the distribution's `gpgv`. Starting with 1.1.8, hosts without gpgv
+   can use the Debian 13 `/usr/bin/sqv` verifier with the same keyring and
+   detached signature. Verification failure never triggers a second verifier.
+   The release builder still uses gpgv. Never fetch the verification key from
    a heartbeat response or the release server.
 2. Initial managed install, restore, repair and manual pinned upgrade attempt
    local timer setup. `GF_UPDATE_PENDING` requires follow-up. On an older node,
@@ -88,6 +91,8 @@ signer requires independent local trust maintenance.
 ## 中文要点
 
 完整纳管要分别验收管理员通道、节点身份和更新状态。心跳成功仅证明上报成功。
+1.1.8 起，节点优先使用系统 gpgv，未安装时可使用 Debian 13 自带的 sqv。
+两者均只读独立预置的发行公钥和分离签名。验签失败不会更换工具重试，构建端仍需 gpgv。
 新机、恢复和旧机首次升级需由受信安装流程预置专用发行公钥。已具备更新器的
 节点会在开机后及联网恢复后的下一轮检查签名版本，失联期间不缓存管理命令。
 旧机从未安装更新器时，必须先按原身份和固定摘要引导一次。升级失败先恢复原文件，

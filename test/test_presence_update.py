@@ -169,6 +169,28 @@ class PresenceUpdates(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('gpg') and Path('/usr/bin/gpgv').exists(), 'requires GnuPG')
     def test_real_detached_signature_and_freshness(self):
+        self.signed_cases()
+
+    @unittest.skipUnless(shutil.which('gpg') and Path('/usr/bin/sqv').exists(), 'requires sqv and gpg')
+    def test_real_sqv_signature_and_freshness(self):
+        with patch.object(hb, 'release_verifier', return_value='/usr/bin/sqv'):
+            self.signed_cases()
+
+    def test_verifier_selection_and_no_retry_on_rejection(self):
+        with patch.object(Path, 'is_file', autospec=True, side_effect=lambda p: p.name=='sqv'), \
+                patch.object(hb.os, 'access', return_value=True):
+            self.assertEqual(hb.release_verifier(), '/usr/bin/sqv')
+        with patch.object(Path, 'is_file', return_value=False), self.assertRaisesRegex(hb.ClientError, 'VERIFIER_MISSING'):
+            hb.release_verifier()
+        with patch.object(hb, 'release_verifier', return_value='/usr/bin/gpgv'), \
+                patch.object(hb, 'release_bytes', side_effect=[b'index',b'proof']), \
+                patch.object(hb.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as verify:
+            with self.assertRaisesRegex(hb.ClientError, 'SIGNATURE_INVALID'):
+                hb.verified_release(ORIGIN,self.key)
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.args[0][0], '/usr/bin/gpgv')
+
+    def signed_cases(self):
         gpg = ['gpg','--homedir',str(self.root),'--batch','--pinentry-mode','loopback','--passphrase','']
         def run(*args, data=None):
             return subprocess.run(gpg+list(args), check=True, capture_output=True, input=data).stdout
@@ -179,7 +201,7 @@ class PresenceUpdates(unittest.TestCase):
         def doc(start,end):
             return f'ghostfleet-presence/v1 stable {hb.VERSION} {DIGEST} {start} {end}\n'.encode()
         raw=doc(now-60,now+60)
-        if shutil.which('node') and (SCRIPT.parents[1]/'console/enrollment.js').exists():
+        if shutil.which('node') and shutil.which('gpgv') and (SCRIPT.parents[1]/'console/enrollment.js').exists():
             self.check_release_build(raw,run('--detach-sign','--output','-',data=raw))
         for record, tamper, error in [(raw,False,None),(raw,True,'SIGNATURE_INVALID'),
                 (doc(now-300,now-100),False,'EXPIRED'),(doc(now,now+90000),False,'EXPIRED')]:
