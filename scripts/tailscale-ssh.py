@@ -60,21 +60,7 @@ def tailscale_query(*args):
     return json.loads(result.stdout)
 
 
-def magicdns(fqdn, family):
-    reply = tailscale_query("dns", "query", "--json", fqdn, family)
-    require(isinstance(reply, dict) and reply.get("Name") == fqdn and
-            reply.get("QueryType") == family and reply.get("ResponseCode") == "RCodeSuccess",
-            "TAILSCALE_DNS_UNAVAILABLE")
-    answers = reply.get("Answers")
-    require(isinstance(answers, list) and len(answers) == 1, "TAILSCALE_DNS_UNAVAILABLE")
-    answer = answers[0]
-    require(isinstance(answer, dict) and answer.get("Name") == fqdn and
-            answer.get("Class") == "ClassINET" and answer.get("Type") == "Type" + family and
-            isinstance(answer.get("Body"), str), "TAILSCALE_DNS_UNAVAILABLE")
-    return [answer["Body"]]
-
-
-def select_address(binding, status, resolve=magicdns):
+def bound_address(binding, status):
     validate(binding)
     require(status.get("BackendState") == "Running" and isinstance(status.get("Peer"), dict) and
             isinstance(status.get("Self"), dict), "TAILSCALE_STATUS_UNAVAILABLE")
@@ -82,7 +68,9 @@ def select_address(binding, status, resolve=magicdns):
     name = binding["host"]
     candidates = [peer for peer in peers if isinstance(peer.get("DNSName"), str) and
                   peer["DNSName"].removesuffix(".").lower() == name]
-    require(len(candidates) == 1, "TAILSCALE_NAME_UNVERIFIED")
+    own_name = status["Self"].get("DNSName", "")
+    require(len(candidates) == 1 and own_name.removesuffix(".").lower() != name,
+            "TAILSCALE_NAME_UNVERIFIED")
     (target,) = candidates
     require(target.get("ID") == binding["node_id"] and target.get("InNetworkMap") is True and
             sum(peer.get("ID") == binding["node_id"] for peer in peers) == 1, "TAILSCALE_IDENTITY_MISMATCH")
@@ -95,11 +83,22 @@ def select_address(binding, status, resolve=magicdns):
     owned = addresses(target)
     version = 4 if any(addr.version == 4 for addr in owned) else 6
     require(owned, "INVALID_PEER_ADDRESSES")
-    result = [ipaddress.ip_address(item) for item in resolve(name + ".", "A" if version == 4 else "AAAA")]
+    result = [addr for addr in owned if addr.version == version]
     conflicts = set().union(*(addresses(peer) for peer in [status["Self"], *peers] if peer is not target))
     require(len(result) == 1 and result[0].version == version and result[0] in owned
             and result[0] not in conflicts, "TAILSCALE_DNS_IDENTITY_MISMATCH")
-    return str(result[0])
+    address = result[0]
+    tail_range = "100.64.0.0/10" if version == 4 else "fd7a:115c:a1e0::/48"
+    require(address in ipaddress.ip_network(tail_range), "TAILSCALE_DNS_IDENTITY_MISMATCH")
+    return str(address)
+
+
+def select_address(binding, status):
+    # The read-only network map binds exact MagicDNS names to device addresses.
+    # Recheck ownership on a fresh read. Never fall back to system DNS.
+    first = bound_address(binding, status)
+    require(bound_address(binding, local_status()) == first, "TAILSCALE_DNS_IDENTITY_MISMATCH")
+    return first
 
 
 def local_status():
