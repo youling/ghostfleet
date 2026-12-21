@@ -2,6 +2,9 @@
 
 ## Provisioning and recovery
 
+For a reinstalled host, use the [rejoin checks](REINSTALL.md) to reconcile the
+original identity, transports and optional Kubernetes membership separately.
+
 For a fully managed node, require a separate administrator access check. The
 managed bootstrap uses the bundled read-only SSH profile checker. Even a
 successful local profile check leaves the Owner binding and independent
