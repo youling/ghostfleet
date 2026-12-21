@@ -59,12 +59,35 @@ class GuardTest(unittest.TestCase):
     def test_dns_failure_is_local_to_peer(self):
         def flaky(host):
             if host == self.b[1]["host"]:
-                raise subprocess.TimeoutExpired("getent", 4)
+                raise subprocess.TimeoutExpired("tailscale", 4)
             return self.dns[host]
         self.assertEqual(guard.select(self.b, self.uid, self.s, self.interface, flaky)[0],
                          [("100.80.0.3", "100.80.0.1")])
         self.dns[self.b[1]["host"]].add("100.80.0.4")
         self.assertEqual(self.choose()[0], [("100.80.0.3", "100.80.0.1")])
+
+    def test_only_local_tailscale_resolver_is_used(self):
+        def query(*args):
+            self.assertEqual(args[:4], ("tailscale", "dns", "query", "--json"))
+            name, family = args[4:]
+            self.assertTrue(name.endswith("."))
+            self.assertEqual(family, "A")
+            return json.dumps({"Name": name, "QueryType": family, "ResponseCode": "RCodeSuccess",
+                               "Answers": [{"Name": name, "Type": "TypeA", "Class": "ClassINET",
+                                            "Body": next(iter(self.dns[name[:-1]]))}]})
+        with patch.object(guard, "call", side_effect=query):
+            self.assertEqual(len(guard.select(self.b, self.uid, self.s, self.interface)[0]), 2)
+        with patch.object(guard, "call", return_value='{"ResponseCode":"RCodeServerFailure"}'):
+            with self.assertRaisesRegex(guard.Refused, "dns"):
+                guard.select(self.b, self.uid, self.s, self.interface)
+
+    def test_ambiguous_or_unrelated_tailscale_reply_rejected(self):
+        fqdn = self.b[0]["host"] + "."
+        good = dict(Name=fqdn, Type="TypeA", Class="ClassINET", Body=next(iter(self.interface)))
+        for answers in ([good, good], [dict(good, Name="other.")], [dict(good, Type="TypeCNAME")], []):
+            reply = dict(Name=fqdn, QueryType="A", ResponseCode="RCodeSuccess", Answers=answers)
+            with patch.object(guard, "call", return_value=json.dumps(reply)), self.assertRaises(guard.Refused):
+                guard.resolve(fqdn[:-1])
 
     def test_empty_peer_set_allows_existing_member_start_only(self):
         self.s["Peer"].clear()

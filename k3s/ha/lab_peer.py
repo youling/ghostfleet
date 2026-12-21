@@ -21,10 +21,13 @@ def exercise(me, missing):
     real = guard.call
 
     def simulated(*cmd, **kw):
-        if cmd[0] == "tailscale":
+        if cmd[:2] == ("tailscale", "status"):
             return json.dumps(status)
-        if cmd[0] == "getent":
-            return next(iter(dns[cmd[2].rstrip(".")])) + " STREAM"
+        if cmd[:3] == ("tailscale", "dns", "query"):
+            name = cmd[4]
+            return json.dumps({"Name": name, "QueryType": "A", "ResponseCode": "RCodeSuccess",
+                               "Answers": [{"Name": name, "Class": "ClassINET", "Type": "TypeA",
+                                            "Body": next(iter(dns[name.rstrip(".")]))}]})
         return real(*cmd, **kw)
 
     with patch.object(guard, "call", simulated):

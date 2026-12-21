@@ -5,6 +5,7 @@ import subprocess
 import sys
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -25,13 +26,34 @@ class TailscaleSSH(unittest.TestCase):
                        'Peer': {'target-key': self.peer}}
 
     def resolver(self, *addresses):
-        def resolve(name, port, *, type):
-            self.assertEqual((name, port, type), (self.host + '.', 22, socket.SOCK_STREAM))
-            return [(socket.AF_INET, type, 0, '', (address, port)) for address in addresses]
+        def resolve(name, family):
+            self.assertEqual((name, family), (self.host + '.', 'A'))
+            return addresses
         return resolve
 
     def select(self, *addresses):
         return proxy.select_address(self.binding, self.status, self.resolver(*addresses))
+
+    def test_native_dns_independent_of_system_resolver(self):
+        fqdn = self.host + '.'
+        for family, address in [('A', '100.64.0.1'), ('AAAA', 'fd7a:115c:a1e0::2')]:
+            self.peer['TailscaleIPs'] = [address]
+            answer = dict(Name=fqdn, Class='ClassINET', Type='Type'+family, Body=address)
+            reply = dict(Name=fqdn, QueryType=family, ResponseCode='RCodeSuccess', Answers=[answer])
+            with patch.object(socket, 'getaddrinfo', side_effect=AssertionError), \
+                 patch.object(proxy, 'tailscale_query', return_value=reply) as cli:
+                self.assertEqual(proxy.select_address(self.binding, self.status), address)
+                cli.assert_called_once_with('dns', 'query', '--json', fqdn, family)
+                for bad in ([answer, answer], [dict(answer, Name='other.')], [], [dict(answer, Body='100.64.0.3')]):
+                    reply['Answers'] = bad
+                    with self.assertRaises(proxy.BindingError):
+                        proxy.select_address(self.binding, self.status)
+
+    def test_no_dhcp_fallback_on_query_failure(self):
+        with patch.object(proxy, 'tailscale_query', side_effect=subprocess.TimeoutExpired('tailscale', 5)), \
+             patch.object(socket, 'getaddrinfo') as system, self.assertRaises(subprocess.TimeoutExpired):
+            proxy.select_address(self.binding, self.status)
+        system.assert_not_called()
 
     def test_address_rotation_preserves_identity(self):
         self.assertEqual(self.select('100.64.0.1'), '100.64.0.1')

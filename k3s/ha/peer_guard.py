@@ -33,8 +33,18 @@ def call(*args, data=None):
 
 
 def resolve(host):
-    # Bound each lookup separately, including NSS and transient resolver failures.
-    return {line.split()[0] for line in call("getent", "ahostsv4", host + ".").splitlines() if line.strip()}
+    # Query the local Tailscale forwarder, independent of DHCP and host NSS.
+    fqdn = host + "."
+    reply = json.loads(call("tailscale", "dns", "query", "--json", fqdn, "A"))
+    require(isinstance(reply, dict) and reply.get("Name") == fqdn and
+            reply.get("QueryType") == "A" and reply.get("ResponseCode") == "RCodeSuccess", "dns")
+    answers = reply.get("Answers")
+    require(isinstance(answers, list) and len(answers) == 1, "dns")
+    answer = answers[0]
+    require(isinstance(answer, dict) and answer.get("Name") == fqdn and
+            answer.get("Class") == "ClassINET" and answer.get("Type") == "TypeA" and
+            isinstance(answer.get("Body"), str), "dns")
+    return {answer["Body"]}
 
 
 def name(dev):

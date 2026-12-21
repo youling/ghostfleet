@@ -51,7 +51,30 @@ def addresses(peer):
     return {ipaddress.ip_address(address) for address in value}
 
 
-def select_address(binding, status, resolve=socket.getaddrinfo):
+def tailscale_query(*args):
+    executable = shutil.which("tailscale")
+    require(executable and os.path.isabs(executable), "TAILSCALE_UNAVAILABLE")
+    result = subprocess.run([executable, *args], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=5, check=False)
+    require(result.returncode == 0 and len(result.stdout) <= 1024 * 1024, "TAILSCALE_QUERY_UNAVAILABLE")
+    return json.loads(result.stdout)
+
+
+def magicdns(fqdn, family):
+    reply = tailscale_query("dns", "query", "--json", fqdn, family)
+    require(isinstance(reply, dict) and reply.get("Name") == fqdn and
+            reply.get("QueryType") == family and reply.get("ResponseCode") == "RCodeSuccess",
+            "TAILSCALE_DNS_UNAVAILABLE")
+    answers = reply.get("Answers")
+    require(isinstance(answers, list) and len(answers) == 1, "TAILSCALE_DNS_UNAVAILABLE")
+    answer = answers[0]
+    require(isinstance(answer, dict) and answer.get("Name") == fqdn and
+            answer.get("Class") == "ClassINET" and answer.get("Type") == "Type" + family and
+            isinstance(answer.get("Body"), str), "TAILSCALE_DNS_UNAVAILABLE")
+    return [answer["Body"]]
+
+
+def select_address(binding, status, resolve=magicdns):
     validate(binding)
     require(status.get("BackendState") == "Running" and isinstance(status.get("Peer"), dict) and
             isinstance(status.get("Self"), dict), "TAILSCALE_STATUS_UNAVAILABLE")
@@ -69,19 +92,18 @@ def select_address(binding, status, resolve=socket.getaddrinfo):
     require(isinstance(tags, list) and (binding["tag"] in tags if "tag" in binding else
             not tags and type(target.get("UserID")) is int and str(target["UserID"]) == binding["user_id"]),
             "TAILSCALE_ROLE_MISMATCH")
-    result = [ipaddress.ip_address(item[4][0]) for item in resolve(name + ".", binding["port"], type=socket.SOCK_STREAM)]
     owned = addresses(target)
+    version = 4 if any(addr.version == 4 for addr in owned) else 6
+    require(owned, "INVALID_PEER_ADDRESSES")
+    result = [ipaddress.ip_address(item) for item in resolve(name + ".", "A" if version == 4 else "AAAA")]
     conflicts = set().union(*(addresses(peer) for peer in [status["Self"], *peers] if peer is not target))
-    require(result and all(addr in owned and addr not in conflicts for addr in result), "TAILSCALE_DNS_IDENTITY_MISMATCH")
+    require(len(result) == 1 and result[0].version == version and result[0] in owned
+            and result[0] not in conflicts, "TAILSCALE_DNS_IDENTITY_MISMATCH")
     return str(result[0])
 
 
 def local_status():
-    executable = shutil.which("tailscale")
-    require(executable and os.path.isabs(executable), "TAILSCALE_UNAVAILABLE")
-    result = subprocess.run([executable, "status", "--json"], capture_output=True, timeout=5, check=False)
-    require(result.returncode == 0 and len(result.stdout) <= 1024 * 1024, "TAILSCALE_STATUS_UNAVAILABLE")
-    return json.loads(result.stdout)
+    return tailscale_query("status", "--json")
 
 
 def copy_ssh(conn):

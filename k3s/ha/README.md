@@ -14,7 +14,18 @@
 
 ## 接口 / Integration contract
 
-Python 3.10+, Linux, systemd, nftables, iproute2, getent and tailscale. Install the script and both units root-owned, mode 0644, at the paths below and under `/etc/systemd/system`. Keep the profile and environment root-owned, mode 0600. All placeholders below require local substitution.
+Python 3.10+, Linux, systemd, nftables, iproute2 and a Tailscale CLI supporting
+`tailscale dns query --json`. Install the script and both units root-owned,
+mode 0644, at the paths below and under `/etc/systemd/system`. Keep the profile
+and environment root-owned, mode 0600. All placeholders below require local substitution.
+
+维护前用完整 MagicDNS 名分别检查本机与每个在役对端。DHCP 续租或换网后复测。
+若本机 Tailscale 解析不可用，先恢复本机解析，不用旧地址填补。保留独立救援。
+
+Before enabling the guard, query the exact bound names (including a final dot)
+through the local Tailscale CLI. Require one IN A answer matching the current
+device in the network map. Repeat after DHCP renewal or uplink changes.
+Failure of this preflight blocks rollout. Retain independent recovery.
 
 - `/etc/ghostfleet/ha.json` is an array of approved server bindings, including Self. Use the existing Fleet node UID, provider stable device ID, verified full lowercase MagicDNS name and approved server tag. No address in this file.
 - `/etc/ghostfleet/ha.env` contains `LOCAL_UID`, `DATA_DIR` and `TABLE`, one assignment per line. Use the effective K3s data directory (parent of `server/`) and the existing inet table. The instance owner supplies both files. Never derive local UID from a peer or a DNS answer.
