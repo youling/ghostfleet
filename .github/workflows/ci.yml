@@ -33,6 +33,8 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome)" npm --prefix console-ui test
       - name: Python client regressions
         run: npm run test:python
+      - name: Existing K3s member restart and peer isolation
+        run: python3 -B -m unittest discover -s k3s/ha
       - name: Deterministic installer and Console build
         run: npm run build
       - name: Real local Worker and Durable Object integration
@@ -46,6 +48,7 @@ jobs:
       - name: Validate SSH client aliases
         run: |
           ssh -G -F config/ssh/ghostfleet.conf.example node-cf >/dev/null
+          ssh -G -F config/ssh/ghostfleet.conf.example node | grep -Fx 'proxycommand python3 /usr/local/lib/ghostfleet/tailscale-ssh.py /etc/ghostfleet/peers/node.json %h %p'
           ssh -G -F config/ssh/ghostfleet.conf.example node-ts >/dev/null
       - name: Preserve root-scoped SSH regression matrix
         run: |
@@ -60,3 +63,28 @@ jobs:
           systemd-analyze verify /tmp/cloudflared-ssh.service
       - name: Public boundary scan
         run: npm run check:publication
+  runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: runner/node-slots/go.mod
+          cache-dependency-path: runner/node-slots/go.sum
+      - name: ARC helpers
+        run: |
+          bash -n runner/arc/runner2.sh
+          for helper in runner/arc/*.py; do
+            python3 -B -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_bytes())' "$helper"
+          done
+          python3 -B -m unittest discover -s runner/arc
+      - name: File handoff regression tests
+        run: python3 -B -m unittest discover -s runner/file-handoff
+      - name: Node slot race tests and build
+        working-directory: runner/node-slots
+        run: |
+          go test -race ./...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/runner2-node-slots" .

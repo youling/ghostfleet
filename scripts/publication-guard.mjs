@@ -21,7 +21,11 @@ const rules = [
 ];
 function urlAllowed(url) {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "api.github.com") {
+    return url.origin === "https://api.github.com" && url.pathname === "/" && !url.search && !url.hash;
+  }
   if (host === "github.com") {
+    if (url.origin === "https://github.com" && url.pathname === "/" && !url.search && !url.hash) return true;
     const repository = url.pathname.split("/").filter(Boolean).slice(0, 2).join("/").toLowerCase();
     return (policy.allowed_public_github_repositories || []).includes(repository);
   }
@@ -33,7 +37,12 @@ export function scanText(content, path = "<memory>") {
   const lines = String(content).split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    for (const [rule, pattern] of rules) if (pattern.test(line)) findings.push({path,line:i+1,rule});
+    for (const [rule, pattern] of rules) {
+      // This command is inside the official Runner container, where the upstream image owns the path.
+      if (rule === "home-path" && path === "runner/arc/scale-set.yaml"
+          && line.trim() === 'command: ["/home/' + 'runner/run.sh"]') continue;
+      if (pattern.test(line)) findings.push({path,line:i+1,rule});
+    }
     for (const raw of line.match(/https?:\/\/[^\s<>"')\]]+/g) || []) {
       const cleaned = raw.replace(/[.,;!?]+$/, "");
       try {

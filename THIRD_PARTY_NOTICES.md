@@ -6,6 +6,8 @@ GhostFleet does not bundle or redistribute the following runtime components. Ins
 - Tailscale `tailscaled` / `tailscale`
 - OpenSSH client and server
 - systemd and systemd-journald
+- GitHub Actions Runner and Actions Runner Controller, referenced as upstream images, Helm charts and workflow actions under `runner/`
+- K3s, Kubernetes and Helm, used as external operator tools and runtime
 
 The Cloudflare Worker bundle uses [jose](https://github.com/panva/jose) to verify Access assertions. It is distributed under the MIT license below.
 
@@ -32,3 +34,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+The Runner node-slots plugin resolves Go modules listed in `runner/node-slots/go.mod` and locked by `go.sum`, including the Apache-2.0 kubelet APIs and gRPC. Consult the respective module licenses and notices when distributing built binaries. The source tree contains no vendored Go modules.

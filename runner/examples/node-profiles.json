@@ -1,0 +1,9 @@
+[
+  {
+    "node": "ci-worker-a",
+    "pool": "ghostfleet-worker-a",
+    "labels": ["linux-build"],
+    "requests": {"cpu_millis": 500, "memory_mib": 1024, "storage_mib": 2048},
+    "limits": {"cpu_millis": 2000, "memory_mib": 8192, "storage_mib": 24576}
+  }
+]

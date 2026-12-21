@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh verified K3s server peer addresses
+After=tailscaled.service nftables.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/ghostfleet/ha.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/ghostfleet/peer_guard.py --bindings /etc/ghostfleet/ha.json --local-uid ${LOCAL_UID} --data-dir ${DATA_DIR} --table ${TABLE}
+TimeoutStartSec=45s
+NoNewPrivileges=yes
+UMask=0077

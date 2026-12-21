@@ -1,0 +1,49 @@
+name: Runner 2.0 isolated acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [smoke, fail, hold]
+
+permissions: {}
+
+jobs:
+  runner2-acceptance:
+    runs-on: ghostfleet-trusted-ci
+    timeout-minutes: 5
+    steps:
+      - name: Verify runner identity and workload
+        shell: bash
+        env:
+          ACCEPTANCE_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$(id -u)" = 1001
+          test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+          test ! -S /run/containerd/containerd.sock
+          test ! -S /var/run/docker.sock
+          printf 'repo=%s ref=%s sha=%s run=%s attempt=%s job=%s runner=%s pod=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" "$RUNNER_NAME" "$HOSTNAME"
+          case "$ACCEPTANCE_MODE" in
+            smoke)
+              mkdir runner2-fixture
+              printf '%s\n' b a c > runner2-fixture/input
+              sort runner2-fixture/input > runner2-fixture/output
+              printf '%s\n' a b c | diff - runner2-fixture/output
+              echo RUNNER2_SMOKE_OK
+              ;;
+            fail)
+              echo RUNNER2_EXPECTED_FAILURE
+              exit 42
+              ;;
+            hold)
+              echo RUNNER2_READY_FOR_CANCEL
+              exec sleep 180
+              ;;
+            *) exit 2 ;;
+          esac
