@@ -71,6 +71,7 @@ class RejoinTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Gap, 'ROLE_MISMATCH'):
             self.verify()
         self.node['metadata']['labels']={}
+        self.lease['spec']['renewTime'] = at(-5)
         self.assertEqual(self.verify(), 'CURRENT_BOOT_READY')
 
     def test_old_node_after_reinstall_and_other_cluster(self):
