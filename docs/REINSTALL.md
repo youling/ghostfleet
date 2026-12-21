@@ -40,7 +40,9 @@ python3 -I -B scripts/verify_rejoin.py private-plan.json < private-presence.json
 
 The CLI reads the named kube-system Namespace, Node and kube-node-lease
 Lease using the explicit kubectl context. It repeats Node and Namespace
-reads to reject replacements during the check. The Lease must refer to the
+reads to reject replacements during the check. After checking the expected
+boot it polls the same Lease up to three times, five seconds apart. A fresh
+but unchanged renewal timestamp is insufficient. The Lease must refer to the
 same Node UID, have the expected holder and be fresh within the smaller of
 its own duration and 180 seconds. The Fleet heartbeat and Kubernetes boot
 ID must match the independently observed boot. A stale or conflicting
@@ -48,6 +50,9 @@ observation exits 3. Missing fields or unreadable inputs exit 2. Both
 require reconciliation, never a blind replacement. Exit 0 covers current
 Linux registration and readiness only. It neither asserts voting membership
 nor grants scheduling or application access. No API write is performed.
+
+核对当前启动后，最多间隔五秒复查三次同一个 Lease，必须观察到续租时间推进。
+即使旧租约尚未到期，时间未推进时也保留未验状态。
 
 ## 缺票与旧数据 / Missing votes and old data
 

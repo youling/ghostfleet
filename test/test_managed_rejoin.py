@@ -49,12 +49,24 @@ class RejoinTests(unittest.TestCase):
                 '/api/v1/nodes/host-a':self.node,
                 '/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/host-a':self.lease}[path]
 
-    def verify(self, read=None):
-        return r.verify(self.plan, self.listing, read or self.read, lambda: NOW)
+    def verify(self, read=None, wait=None):
+        def advance(seconds):
+            self.assertEqual(seconds, 5)
+            self.lease['spec']['renewTime'] = at(-1)
+        return r.verify(self.plan, self.listing, read or self.read, lambda: NOW, wait or advance)
+
+    def test_fresh_preboot_lease_cannot_prove_renewal(self):
+        with self.assertRaisesRegex(r.Gap, 'LEASE_NOT_ADVANCING'):
+            self.verify(wait=lambda _: None)
+        def replace(_):
+            self.lease['metadata']['uid'] = fresh_id()
+            self.lease['spec']['renewTime'] = at(-1)
+        with self.assertRaisesRegex(r.Gap, 'LEASE_CHANGED_DURING_READ'):
+            self.verify(wait=replace)
 
     def test_ready_requires_both_current_observations(self):
         self.assertEqual(self.verify(), 'CURRENT_BOOT_READY')
-        self.assertEqual(len(self.paths), 5)
+        self.assertEqual(len(self.paths), 6)
         self.plan['role']='agent'
         with self.assertRaisesRegex(r.Gap, 'ROLE_MISMATCH'):
             self.verify()

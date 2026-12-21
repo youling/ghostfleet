@@ -26,6 +26,15 @@ def fixture():
 
 
 class Matrix(unittest.TestCase):
+    def test_switch_out_and_back_require_one_boot_after_all_cold_starts(self):
+        plan, samples = fixture()
+        a, b, switch_a, switch_b = samples
+        switch_b['boot'] = 'first'
+        for result in switch_b['probes'].values():
+            result['boot'] = 'first'
+        with self.assertRaises(ValueError):
+            verify(plan, [a, switch_b, b, switch_a])
+
     def test_dual_and_missing_rows(self):
         plan, samples = fixture()
         self.assertEqual(verify(plan, samples), 8)

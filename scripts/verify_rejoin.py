@@ -47,7 +47,7 @@ def metadata(obj, kind, name):
     return meta
 
 
-def verify(plan, listing, read=get_resource, clock=time.time):
+def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
     """Use a fresh publicNode listing and live GETs. Never authorizes a mutation."""
     uid, cluster, name = plan['node_uid'], plan['cluster_uid'], plan['node_name']
     boot, role, context = plan['boot_id'], plan['role'], plan['context']
@@ -89,15 +89,29 @@ def verify(plan, listing, read=get_resource, clock=time.time):
 
     check_cluster()
     incarnation = check_node()
-    lease, meta = fetch('/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/' + name,
-                        'Lease', name)
-    refs = [ref for ref in meta['ownerReferences'] if ref.get('kind') == 'Node']
-    require(meta['namespace'] == 'kube-node-lease' and len(refs) == 1 and
-            refs[0]['name'] == name and refs[0]['uid'] == incarnation and
-            lease['spec']['holderIdentity'] == name, 'LEASE_OWNER_MISMATCH')
-    renewed = timestamp(lease['spec']['renewTime'])
-    duration = lease['spec']['leaseDurationSeconds']
-    require(type(duration) is int and duration > 0, 'INVALID_LEASE_DURATION')
+    def read_lease():
+        lease, meta = fetch('/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/' + name,
+                            'Lease', name)
+        refs = [ref for ref in meta['ownerReferences'] if ref.get('kind') == 'Node']
+        require(meta['namespace'] == 'kube-node-lease' and len(refs) == 1 and
+                refs[0]['name'] == name and refs[0]['uid'] == incarnation and
+                lease['spec']['holderIdentity'] == name, 'LEASE_OWNER_MISMATCH')
+        renewed = timestamp(lease['spec']['renewTime'])
+        duration = lease['spec']['leaseDurationSeconds']
+        require(type(duration) is int and duration > 0, 'INVALID_LEASE_DURATION')
+        require(0 <= clock()-renewed < min(duration, 180), 'STALE_OR_FUTURE_LEASE')
+        return meta['uid'], renewed, duration
+
+    # Node UID may survive a reboot. Require a new renewal observed after boot verification.
+    lease_uid, first, _ = read_lease()
+    for _ in range(3):
+        wait(5)
+        latest_uid, renewed, duration = read_lease()
+        require(latest_uid == lease_uid and renewed >= first, 'LEASE_CHANGED_DURING_READ')
+        if renewed > first:
+            break
+    else:
+        raise Gap('LEASE_NOT_ADVANCING')
     require(check_node() == incarnation, 'NODE_CHANGED_DURING_READ')
     check_cluster()
     now = clock()

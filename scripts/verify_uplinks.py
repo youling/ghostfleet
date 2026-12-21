@@ -27,6 +27,7 @@ def verify(plan, samples):
     previous = None
     for sample in samples:
         port, phase = sample['port'], sample['phase']
+        require((port, phase) in pending)
         pending.remove((port, phase))
         require(sample['ports'].get(port) == 'ROUTE_CANDIDATE')
         require(all(sample['ports'].get(p) in ('NO_CARRIER', 'ADMIN_DOWN', 'STANDBY')
@@ -38,7 +39,8 @@ def verify(plan, samples):
             require(boot not in boots)
             boots.add(boot)
         else:
-            require(previous and previous[0] == boot and previous[1] != port)
+            require(len(boots) == len(ports) and previous and previous[0] == boot
+                    and previous[1] != port)
         previous = (boot, port)
         require(set(sample['probes']) == required)
         for channel, result in sample['probes'].items():

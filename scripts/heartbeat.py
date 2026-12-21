@@ -4,6 +4,7 @@
 from __future__ import annotations
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -19,7 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.5'
+VERSION = '1.1.6'
+LOCK_DIR = Path('/run/ghostfleet-presence')
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -526,6 +528,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+ExecCondition=/usr/bin/python3 -I /etc/ghostfleet/presence-recovery.py recover-interrupted
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/ghostfleet-heartbeat.py check-update
 TimeoutStartSec=240
 UMask=0077
@@ -563,6 +566,12 @@ def release_keyring():
 
 def update_units(enable):
     units = [(UPDATE_SERVICE, UPDATE_UNIT), (UPDATE_TIMER, UPDATE_SCHEDULE)]
+    rescue = CONFIG.with_name('presence-recovery.py')
+    saved = None
+    if rescue.is_symlink() or rescue.exists():
+        saved = read_installed(rescue, 262144)
+        if MARKER.encode() not in saved[:160] or b"commands.add_parser('recover-interrupted')" not in saved:
+            raise ClientError('UPDATE_RECOVERY_DRIFT')
     existing = []
     for path, expected in units:
         if path.exists() or path.is_symlink():
@@ -581,6 +590,11 @@ def update_units(enable):
                 ("VERSION = '" + VERSION + "'").encode() not in current.splitlines() or
                 b"commands.add_parser('check-update')" not in current):
             raise ClientError('UPDATE_BOOTSTRAP_REQUIRED')
+        # Keep a verified, independent copy. Automatic upgrades never change it.
+        if b"commands.add_parser('recover-interrupted')" not in current:
+            raise ClientError('UPDATE_BOOTSTRAP_REQUIRED')
+        if saved != current:
+            atomic_write(rescue, current, 0o600)
         for path, expected in units:
             if path not in existing:
                 atomic_write(path, expected, 0o644)
@@ -588,11 +602,12 @@ def update_units(enable):
         systemctl('enable', '--now', UPDATE_TIMER.name)
         systemctl('is-active', '--quiet', UPDATE_TIMER.name)
         print('GF_UPDATE_TIMER_ACTIVE')
-    elif existing:
+    elif existing or rescue.exists():
         if UPDATE_TIMER in existing:
             systemctl('disable', '--now', UPDATE_TIMER.name)
         for path in existing:
             path.unlink()
+        rescue.unlink(missing_ok=True)
         systemctl('daemon-reload')
 
 
@@ -600,6 +615,11 @@ def resume_updates():
     # A paired node may be offline or awaiting its release trust anchor.
     # Never spend a second ticket or undo a working reporting identity.
     try:
+        if UPDATE_TIMER.exists() or UPDATE_TIMER.is_symlink():
+            # An existing timer may have been stopped for rollback. Only an
+            # explicit enable-updates may override that operational decision.
+            systemctl('is-enabled', '--quiet', UPDATE_TIMER.name)
+            systemctl('is-active', '--quiet', UPDATE_TIMER.name)
         update_units(True)
     except ClientError as error:
         print('GF_UPDATE_PENDING', str(error), file=sys.stderr)
@@ -695,12 +715,11 @@ def remove() -> None:
     systemctl('daemon-reload')
     print('GF_REMOVED; REVOKE_REPORTING_IN_PANEL_SEPARATELY; SSH_UNCHANGED')
 
-def mutate(args) -> None:
-    if sys.platform != 'linux' or os.geteuid() != 0:
-        raise ClientError('LINUX_ROOT_REQUIRED')
+@contextmanager
+def maintenance_lock():
     import fcntl
 
-    lock_dir = Path('/run/ghostfleet-presence')
+    lock_dir = LOCK_DIR
     safe_parent(lock_dir, 0o700)
     fd = os.open(lock_dir / 'maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'rb') as lock:
@@ -708,19 +727,44 @@ def mutate(args) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ClientError('LOCAL_MAINTENANCE_IN_PROGRESS') from None
+        yield
+
+
+def require_clean_upgrade():
+    journal = upgrade_journal()
+    if journal.exists() or journal.is_symlink():
+        raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
+
+
+def recover_interrupted() -> int:
+    journal = upgrade_journal()
+    if journal.exists() or journal.is_symlink():
+        rollback_upgrade(load_config(CONFIG))
+        print('GF_UPGRADE_RECOVERED')
+        return 1  # ExecCondition skips the network check for this cycle.
+    return 0
+
+
+def mutate(args) -> int | None:
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ClientError('LINUX_ROOT_REQUIRED')
+    with maintenance_lock():
+        if args.action == 'recover-interrupted':
+            return recover_interrupted()
         if args.action == 'check-update':
             check_update()
-            return
-        if args.action == 'enable-updates':
-            update_units(True)
             return
         if args.action == 'upgrade':
             upgrade(args)
             resume_updates()
             return
-        journal = upgrade_journal()
-        if journal.exists() or journal.is_symlink():
-            raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
+        require_clean_upgrade()
+        if args.action == 'enable-updates':
+            update_units(True)
+            return
+        if args.action == 'resume-updates':
+            resume_updates()
+            return
         if args.action == 'install': install(args)
         elif args.action == 'repair': repair()
         elif args.action == 'remove':
@@ -865,6 +909,7 @@ def main() -> int:
     p.add_argument('--sha256', required=True)
     commands.add_parser('repair'); commands.add_parser('remove')
     commands.add_parser('check-update'); commands.add_parser('enable-updates')
+    commands.add_parser('recover-interrupted')
     args = parser.parse_args()
     try:
         if args.action == 'report':
@@ -872,14 +917,18 @@ def main() -> int:
         elif args.action == 'probe': probe()
         elif args.action == 'uplinks': return uplink_notice(args.expect)
         else:
-            mutate(args)
+            result = mutate(args)
+            if args.action == 'recover-interrupted':
+                return result
             if args.action not in ('remove', 'check-update', 'enable-updates'):
                 uplink_notice(stream=sys.stderr)
         return 0
     except ClientError as error:
-        print('GF_ERROR ' + str(error), file=sys.stderr); return 1
+        print('GF_ERROR ' + str(error), file=sys.stderr)
+        return 255 if args.action == 'recover-interrupted' else 1
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        print('GF_ERROR LOCAL_OPERATION_FAILED; CHECK_CONFIG_THEN_REPAIR_OR_REISSUE_SAME_NODE', file=sys.stderr); return 1
+        print('GF_ERROR LOCAL_OPERATION_FAILED; CHECK_CONFIG_THEN_REPAIR_OR_REISSUE_SAME_NODE', file=sys.stderr)
+        return 255 if args.action == 'recover-interrupted' else 1
     except KeyboardInterrupt:
         print('GF_ERROR INTERRUPTED; DO_NOT_BLINDLY_REPEAT_CLAIM', file=sys.stderr); return 130
 
