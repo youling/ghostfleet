@@ -1,5 +1,6 @@
 """Host and reporter stage of the owner-authorized managed bootstrap."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -111,11 +112,55 @@ def maintenance(admin_check):
         print('GF_UPDATE_PENDING LOCAL_CHECK_FAILED', file=sys.stderr)
 
 
+def reconcile_updates(origin, uid, reporter_source):
+    """Repair only a missing updater on an already claimed, pinned installation."""
+    check_local_host()
+    with heartbeat.maintenance_lock():
+        heartbeat.require_clean_upgrade()
+        check_install_paths()
+        config = heartbeat.load_config(heartbeat.CONFIG)
+        if config['origin'] != heartbeat.check_origin(origin) or config['node_uid'] != uid:
+            raise heartbeat.ClientError('NODE_IDENTITY_CONFLICT')
+        if os.path.lexists(heartbeat.UPDATE_TIMER):
+            raise heartbeat.ClientError('UPDATE_TIMER_PRESENT_RECHECK')
+        # An interrupted install or a mask needs a separate decision.
+        if os.path.lexists(heartbeat.UPDATE_SERVICE) or os.path.lexists(
+                heartbeat.CONFIG.with_name('presence-recovery.py')):
+            raise heartbeat.ClientError('UPDATE_PARTIAL_INSTALL_REVIEW')
+        for unit in (heartbeat.UPDATE_SERVICE, heartbeat.UPDATE_TIMER):
+            load = subprocess.check_output(['/usr/bin/systemctl', '--system', 'show',
+                '--property=LoadState', '--value', '--', unit.name], timeout=5, stderr=subprocess.DEVNULL)
+            if load.strip() != b'not-found':
+                raise heartbeat.ClientError('UPDATE_UNIT_PRESENT_RECHECK')
+        manifest = heartbeat.checked_manifest(heartbeat.read_installed(heartbeat.MANIFEST, 16384))
+        heartbeat.validate_units(manifest)
+        current = heartbeat.read_installed(heartbeat.SCRIPT, 262144)
+        if manifest['files'][str(heartbeat.SCRIPT)] != hashlib.sha256(current).hexdigest():
+            raise heartbeat.ClientError('LOCAL_REPORTER_DRIFT')
+        for check in ('is-enabled', 'is-active'):
+            heartbeat.systemctl(check, '--quiet', heartbeat.TIMER.name)
+        version, digest = heartbeat.verified_release(origin, heartbeat.release_keyring())
+        if version != heartbeat.VERSION or digest != hashlib.sha256(reporter_source).hexdigest():
+            raise heartbeat.ClientError('UPDATE_NOT_SIGNED_FOR_THIS_STAGE')
+        if current != reporter_source:
+            old = re.findall(rb"^VERSION = '([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})'$", current, re.M)
+            if len(old) != 1 or tuple(map(int, old[0].split(b'.'))) >= tuple(map(int, version.split('.'))):
+                raise heartbeat.ClientError('UPDATE_DOWNGRADE_OR_REPACK')
+            heartbeat.upgrade(argparse.Namespace(origin=origin, sha256=digest,
+                              expected_node_uid=uid), reporter_source)
+        heartbeat.update_units(True)
+        print('GF_UPDATE_BOOTSTRAPPED REMOTE_READBACK_REQUIRED')
+
+
 def main(reporter_source, admin_check=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', required=True)
+    parser.add_argument('--reconcile-uid')
     args = parser.parse_args()
     try:
+        if args.reconcile_uid is not None:
+            reconcile_updates(args.origin, args.reconcile_uid, reporter_source)
+            return 0
         install(args.origin, sys.stdin.buffer.read(1025), reporter_source)
         print('GF_MANAGED_HOST_STAGE_OK REPORTER_STARTED')
         if admin_check:
@@ -124,6 +169,6 @@ def main(reporter_source, admin_check=None):
         return 0
     except heartbeat.ClientError as error:
         print('GF_MANAGED_HOST_ERROR ' + str(error), file=sys.stderr)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.SubprocessError):
         print('GF_MANAGED_HOST_ERROR LOCAL_OPERATION_FAILED', file=sys.stderr)
     return 1

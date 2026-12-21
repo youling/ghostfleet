@@ -140,13 +140,51 @@ class EnrollmentTest(unittest.TestCase):
                 patch.object(wizard.os, 'geteuid', return_value=0, create=True), \
                 patch.object(wizard.sys.stdin, 'isatty', return_value=True), \
                 patch.object(wizard, 'first_use', return_value={self.node:self.node}), \
-                patch.object(wizard, 'already_reporting', return_value=True) as checked, \
+                patch.object(wizard, 'already_reporting', return_value='node-fixture') as checked, \
+                patch.object(wizard, 'local_inventory', return_value={'presence_update':'ACTIVE'}), \
                 patch.object(wizard, 'enroll', side_effect=AssertionError('claim')), \
                 patch('builtins.input', side_effect=AssertionError('prompt')), redirect_stdout(transcript):
-            self.assertEqual(wizard.main(), 0)
+            self.assertEqual(wizard.main(), 3)
         checked.assert_called_once_with(self.node)
-        self.assertIn('GF_ENROLL_UNCHANGED', transcript.getvalue())
+        self.assertIn('GF_ENROLL_PARTIAL', transcript.getvalue())
+        self.assertIn('REMOTE_PROOF_REQUIRED', transcript.getvalue())
+        self.assertNotIn('GF_ENROLL_UNCHANGED', transcript.getvalue())
         self.assertNotIn('REPORTER_STARTED', transcript.getvalue())
+
+    def test_missing_update_converges_once_without_pairing(self):
+        from contextlib import redirect_stdout
+        local = {'presence_update': 'MISSING'}
+        def install(argv, **kw):
+            self.assertEqual(argv[4:], ['--reconcile-uid','node-fixture'])
+            self.assertEqual(kw['input'], '\n')
+            local['presence_update'] = 'ACTIVE'
+            return SimpleNamespace(returncode=0)
+        with patch.object(wizard, 'local_inventory', return_value=local), \
+             patch.object(wizard.os.path, 'lexists', return_value=True), \
+             patch.object(wizard, 'already_reporting', return_value='node-fixture'), \
+             patch.object(wizard, 'pinned_stage', return_value=(self.node, 'a'*64, self.script)) as stage, \
+             patch.object(wizard.subprocess, 'run', side_effect=install) as run, redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(wizard.reconcile_existing(self.node[8:], 'a'*64, {}, 'node-fixture'), 3)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(stage.call_count, 1)
+
+    def test_unknown_paused_or_no_key_never_downloads(self):
+        from contextlib import redirect_stdout
+        for state in ('INACTIVE', 'UNKNOWN', 'MISSING', 'REVIEW', 'ACTIVE_NOT_ENABLED'):
+            with patch.object(wizard, 'local_inventory', return_value={'presence_update':state}), \
+                 patch.object(wizard.os.path, 'lexists', return_value=False), \
+                 patch.object(wizard, 'pinned_stage', side_effect=AssertionError), redirect_stdout(io.StringIO()):
+                self.assertEqual(wizard.reconcile_existing(self.node[8:], 'a'*64, {}, 'node-fixture'), 3)
+
+    def test_nonprivileged_inspection_never_reads_registration_or_claims(self):
+        from contextlib import redirect_stdout
+        with patch.object(wizard.sys, 'platform', 'linux'), patch.object(wizard.sys, 'argv', ['app','--inspect']), \
+             patch.object(wizard, 'installed_bytes', side_effect=AssertionError), \
+             patch.object(wizard, 'enroll', side_effect=AssertionError), \
+             patch.object(wizard, 'unit_properties', side_effect=OSError), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(wizard.main(), 3)
+            self.assertIn('"presence_update": "UNKNOWN"', out.getvalue())
 
     def test_existing_state_requires_same_origin_intact_files_and_recent_success(self):
         cfg = {'origin':self.node, 'node_uid':'node-' + str(uuid.uuid4()),

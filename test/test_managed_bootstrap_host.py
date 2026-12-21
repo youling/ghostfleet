@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import io
 import json
@@ -26,6 +27,78 @@ RECEIPT = {'ok': True, 'node_uid': UID, 'profile': host.MANAGED_PROFILE, 'report
 
 
 class ManagedHostStageTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'real filesystem permissions and lock')
+    def test_existing_node_upgrade_then_no_writes(self):
+        root = self.config.parent
+        for key in ('SCRIPT','SERVICE','TIMER','MANIFEST','UPDATE_TIMER','UPDATE_SERVICE'):
+            self.mocked(heartbeat, key, new=root/getattr(heartbeat, key).name)
+        src = (SCRIPTS / 'heartbeat.py').read_bytes()
+        old = src.replace(heartbeat.VERSION.encode(), b'1.1.3')
+        cfg = dict(origin=ORIGIN, node_uid=UID, reporting_token=RECEIPT['reporting_token'],
+                   units=heartbeat.DEFAULT_UNITS)
+        heartbeat.atomic_write(self.config,json.dumps(cfg).encode(),0o600)
+        files = {heartbeat.SCRIPT:old,heartbeat.SERVICE:heartbeat.SERVICE_TEXT.encode(),
+                 heartbeat.TIMER:heartbeat.TIMER_TEXT.encode()}
+        for path, data in files.items():
+            heartbeat.atomic_write(path,data,0o755)
+        manifest = dict(protocol='ghostfleet-presence-install/v1',
+                        files={str(p):hashlib.sha256(data).hexdigest() for p,data in files.items()})
+        heartbeat.atomic_write(heartbeat.MANIFEST,json.dumps(manifest).encode(),0o600)
+        self.mocked(heartbeat,'release_keyring')
+        self.mocked(heartbeat,'verified_release',
+                    return_value=(heartbeat.VERSION,hashlib.sha256(src).hexdigest()))
+        self.mocked(host.subprocess,'check_output',return_value=b'not-found\n')
+        system = self.mocked(heartbeat,'systemctl')
+        host.reconcile_updates(ORIGIN,UID,src)
+        self.assertEqual(heartbeat.SCRIPT.read_bytes(),src)
+        self.assertTrue(heartbeat.UPDATE_TIMER.is_file())
+        self.assertEqual(json.loads(self.config.read_bytes()),cfg)
+        self.assertFalse(heartbeat.upgrade_journal().exists())
+        system.reset_mock()
+        def snapshot():
+            return {p.name:(p.stat().st_ino,p.stat().st_mtime_ns,p.read_bytes())
+                    for p in root.iterdir() if p.is_file()}
+        after = snapshot()
+        with self.assertRaisesRegex(heartbeat.ClientError,'TIMER_PRESENT_RECHECK'):
+            host.reconcile_updates(ORIGIN,UID,src)
+        self.assertEqual(snapshot(),after)
+        system.assert_not_called()
+        self.claim.assert_not_called()
+
+    def test_signed_update_repair_preserves_claim_and_blocks_ambiguous_state(self):
+        current = b"VERSION = '1.1.3'\n"
+        source = b"VERSION = '1.1.6'\n"
+        release = (heartbeat.VERSION, hashlib.sha256(source).hexdigest())
+        self.mocked(heartbeat, 'load_config', return_value=dict(origin=ORIGIN,node_uid=UID))
+        self.mocked(heartbeat, 'read_installed', return_value=current)
+        self.mocked(heartbeat, 'checked_manifest', return_value={
+            'files':{str(heartbeat.SCRIPT):hashlib.sha256(current).hexdigest()}})
+        self.mocked(heartbeat, 'validate_units')
+        self.mocked(heartbeat, 'systemctl')
+        self.mocked(heartbeat, 'release_keyring')
+        signed = self.mocked(heartbeat, 'verified_release', return_value=release)
+        self.mocked(host.subprocess, 'check_output', return_value=b'not-found\n')
+        upgrade = self.mocked(heartbeat, 'upgrade')
+        enable = self.mocked(heartbeat, 'update_units')
+        with patch.object(host.os.path,'lexists',return_value=False):
+            with self.assertRaisesRegex(heartbeat.ClientError, 'IDENTITY_CONFLICT'):
+                host.reconcile_updates(ORIGIN, 'other', source)
+            signed.return_value = (heartbeat.VERSION, '0'*64)
+            with self.assertRaisesRegex(heartbeat.ClientError, 'NOT_SIGNED'):
+                host.reconcile_updates(ORIGIN, UID, source)
+            upgrade.assert_not_called()
+            enable.assert_not_called()
+            signed.return_value = release
+            host.reconcile_updates(ORIGIN, UID, source)
+            self.assertEqual(upgrade.call_args.args[0].expected_node_uid,UID)
+            self.assertEqual(upgrade.call_args.args[1],source)
+        with patch.object(host.os.path,'lexists',return_value=True):
+            with self.assertRaisesRegex(heartbeat.ClientError, 'TIMER_PRESENT'):
+                host.reconcile_updates(ORIGIN, UID, source)
+        enable.assert_called_once_with(True)
+        upgrade.assert_called_once()
+        self.claim.assert_not_called()
+
     def mocked(self, target, name, **options):
         patcher = patch.object(target, name, **options)
         self.addCleanup(patcher.stop)

@@ -97,13 +97,11 @@ def metadata(raw):
     return node_origin, pin, artifact['url']
 
 
-def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, expected_pin=None, panel_first=False):
+def pinned_stage(domain, trusted, opener, expected_pin):
     enrollment_origin = origin_for(domain)
     expected_node_origin = trusted.get(enrollment_origin)
     if expected_node_origin is None:
         raise EnrollmentError('UNTRUSTED_ENROLLMENT_DOMAIN')
-    if opener is None:
-        opener = urllib.request.build_opener(NoRedirect())
     node_origin, pin, url = metadata(download(opener, expected_node_origin + DISCOVERY, 4096))
     if node_origin != expected_node_origin:
         raise EnrollmentError('UNTRUSTED_NODE_ORIGIN')
@@ -112,6 +110,13 @@ def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launc
     script = download(opener, url, MAX_BOOTSTRAP_BYTES)
     if not hmac.compare_digest(hashlib.sha256(script).hexdigest(), pin):
         raise EnrollmentError('MANAGED_BOOTSTRAP_DIGEST_MISMATCH')
+    return node_origin, pin, script
+
+
+def enroll(domain, read_code, show_request=print, *, trusted, opener=None, launch=subprocess.run, expected_pin=None, panel_first=False):
+    if opener is None:
+        opener = urllib.request.build_opener(NoRedirect())
+    node_origin, pin, script = pinned_stage(domain, trusted, opener, expected_pin)
     if panel_first:
         code = read_code().strip().upper()
         if not re.fullmatch(r'[0-9A-HJKMNP-TV-Z]{4}-?[0-9A-HJKMNP-TV-Z]{6}', code, re.ASCII):
@@ -141,14 +146,17 @@ def register_pair(opener, node_origin, expected_pin, read_code, show_request):
     return {'request_id': request_id, 'request_secret': secret, 'short_code': code.upper()}
 
 
-def launch_host(script, node_origin, proof, launch):
+def launch_host(script, node_origin, proof, launch, *, reconcile_uid=None):
     with tempfile.TemporaryDirectory(prefix='ghostfleet-enroll-') as temporary:
         path = Path(temporary) / 'managed-bootstrap.sh'
         path.write_bytes(script)
         path.chmod(0o600)
         # No credential in environment, argv, or a persistent file.
-        payload = json.dumps(proof)
-        result = launch(['/bin/sh', str(path), '--origin', node_origin], input=payload + '\n', text=True,
+        argv = ['/bin/sh', str(path), '--origin', node_origin]
+        if reconcile_uid is not None:
+            argv += ['--reconcile-uid', reconcile_uid]
+        payload = '' if reconcile_uid is not None else json.dumps(proof)
+        result = launch(argv, input=payload + '\n', text=True,
             env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
         if result.returncode:
             raise EnrollmentError('MANAGED_BOOTSTRAP_FAILED')
@@ -209,6 +217,71 @@ def unit_properties(unit, names):
     return dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
 
 
+def local_inventory():
+    """Fixed non-secret observations. No panel credentials or user-selected units."""
+    groups = {
+        'reporter': (TIMER.name,), 'ssh': ('sshd.service', 'ssh.service'),
+        'tailscale': ('tailscaled.service',),
+        'cloudflare': ('cloudflared.service', 'cloudflared-ssh.service'),
+        'k3s_agent': ('k3s-agent.service',), 'k3s_server': ('k3s.service',),
+        'presence_update': ('ghostfleet-presence-update.timer',),
+    }
+
+    def check(name):
+        try:
+            row = unit_properties(Path(name), ['LoadState', 'ActiveState', 'UnitFileState',
+                                               'NeedDaemonReload'])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return 'UNKNOWN'
+        if row.get('LoadState') == 'not-found':
+            return 'MISSING'
+        if row.get('LoadState') != 'loaded' or row.get('NeedDaemonReload') != 'no':
+            return 'REVIEW'
+        if row.get('ActiveState') != 'active':
+            return 'INACTIVE'
+        return 'ACTIVE' if row.get('UnitFileState') == 'enabled' else 'ACTIVE_NOT_ENABLED'
+
+    def group(units):
+        states = {check(name) for name in units}
+        return next(item for item in ('ACTIVE', 'ACTIVE_NOT_ENABLED', 'UNKNOWN', 'REVIEW',
+                                      'INACTIVE', 'MISSING') if item in states)
+
+    return {key: group(units) for key, units in groups.items()}
+
+
+def pending_report():
+    print('GF_ENROLL_PARTIAL ' + json.dumps(dict(
+        local=local_inventory(), admin='REMOTE_PROOF_REQUIRED',
+        components='CONTROLLER_READBACK_REQUIRED'), sort_keys=True))
+    print('上报器状态不代表远程管理已验收。请沿原节点补齐所选能力，不要重领短码。')
+    print('Remote acceptance pending. Reconcile the original node without a new code.')
+    return 3
+
+
+def reconcile_existing(domain, pin, trusted, uid):
+    # Only bootstrap a missing, signed presence updater. Never reactivate a
+    # paused timer or use a repeat invocation as a provider or SSH grant.
+    origin = origin_for(domain)
+    print('GF_REPORTER_RECENT_SUCCESS')
+    print('GF_ADMIN_TASK_REQUIRED OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
+    try:
+        if local_inventory()['presence_update'] == 'MISSING':
+            key = CONFIG.with_name('presence-release.gpg')
+            if not os.path.lexists(key):
+                print('GF_UPDATE_PENDING UPDATE_TRUST_NOT_PROVISIONED')
+            else:
+                _, _, stage = pinned_stage(domain, trusted, urllib.request.build_opener(NoRedirect()), pin)
+                launch_host(stage, origin, None, subprocess.run, reconcile_uid=uid)
+                if already_reporting(origin) != uid:
+                    raise EnrollmentError('REPORTER_RECHECK_FAILED')
+        else:
+            print('GF_UPDATE_STATUS_UNVERIFIED CHECK_SIGNED_UPDATE_TIMER')
+    except (EnrollmentError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print('GF_RECONCILE_PENDING', str(error) if isinstance(error, EnrollmentError)
+              else 'LOCAL_CHECK_FAILED', file=sys.stderr)
+    return pending_report()
+
+
 def already_reporting(origin):
     # Never execute a local reporter or send its credentials to check a repeat invocation.
     if not any(os.path.lexists(p) for p in (CONFIG, MANIFEST, PROGRAM, UNIT, TIMER, JOURNAL)):
@@ -244,11 +317,15 @@ def already_reporting(origin):
             raise EnrollmentError('REPORTER_RECENT_SUCCESS_UNCONFIRMED')
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, RecursionError):
         raise EnrollmentError('REPORTER_CHECK_FAILED') from None
-    return True
+    return cfg['node_uid']
 
 
 def main():
     try:
+        if sys.argv[1:] == ['--inspect']:
+            if sys.platform != 'linux':
+                raise EnrollmentError('LINUX_REQUIRED')
+            return pending_report()
         if not hasattr(os, 'geteuid') or os.geteuid() != 0 or not sys.stdin.isatty():
             raise EnrollmentError('TRUSTED_ROOT_TERMINAL_REQUIRED')
         pin = None
@@ -256,14 +333,10 @@ def main():
         if panel_first or (len(sys.argv) == 4 and sys.argv[1] == '--first-use'):
             domain, pin = sys.argv[2:]
             trusted = first_use(domain, pin)
-            if panel_first and already_reporting(origin_for(domain)):
-                print('GF_ENROLL_UNCHANGED REPORTER_RECENT_SUCCESS')
-                print('GF_ADMIN_TASK_REQUIRED OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
-                print('GF_UPDATE_STATUS_UNVERIFIED CHECK_SIGNED_UPDATE_TIMER')
-                print('切换网口后请逐口复验 TS 和 CF。Recheck both transports on each uplink after a change.')
-                print('已在此控制端登记，本机近期上报成功。未做更改。请在面板原节点配置身份和组件。')
-                print('Already registered here. Recent local report succeeded. No changes. Configure the existing node in the panel.')
-                return 0
+            if panel_first:
+                uid = already_reporting(origin_for(domain))
+                if uid:
+                    return reconcile_existing(domain, pin, trusted, uid)
         elif len(sys.argv) == 1:
             trusted = trusted_origins()
             domain = input('纳管域名 / Enrollment domain: ')
@@ -277,6 +350,8 @@ def main():
         print('本步骤未安装 Tailscale、Cloudflare 或 K3s，也未授予远程控制权限。')
         print('Paired. Reporter started. Check first heartbeat and components in the Console.')
         print('This step does not install Tailscale, Cloudflare or K3s or grant remote control.')
+        if panel_first:
+            return pending_report()
     except (EnrollmentError, EOFError, KeyboardInterrupt) as error:
         print('GF_ENROLL_ERROR ' + (str(error) if isinstance(error, EnrollmentError) else 'CANCELLED'), file=sys.stderr)
         return 1
