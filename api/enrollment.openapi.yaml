@@ -1,0 +1,451 @@
+openapi: 3.1.0
+info:
+  title: GhostFleet managed enrollment
+  version: 2.0.0
+  description: |
+    Panel operations run on the operator origin. Target operations run on a separate node origin.
+    Never forward operator credentials to the node origin. No redirects, no query parameters.
+    Use the configured authentication mode. Access deployments require a verified session
+    and the exact panel Origin on writes. Bearer is a separate deployment mode.
+    Bodies are JSON (4096 bytes maximum on input). Never log codes, proofs or tokens.
+    This contract covers managed enrollment only. Legacy reporter modes remain available separately.
+servers:
+  - url: https://panel.example.invalid
+security:
+  - PanelBearer: []
+  - AccessSession: []
+paths:
+  /v0/managed-enrollment-guide:
+    get:
+      operationId: getManagedEnrollmentGuide
+      summary: Verify both published assets and return a secret-free Linux terminal command (operator)
+      responses:
+        '200':
+          description: No ticket or node created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Guide'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v0/managed-enrollment-requests:
+    get:
+      operationId: listManagedEnrollmentRequests
+      summary: Unexpired, unbound requests (operator). Compare the last 12 characters with the target.
+      responses:
+        '200':
+          description: No pairing secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, requests]
+                properties:
+                  ok: {const: true}
+                  requests:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [request_id, expires_at]
+                      properties:
+                        request_id: {$ref: '#/components/schemas/Digest'}
+                        expires_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /v0/enrollment-tickets:
+    post:
+      operationId: issueEnrollmentTicket
+      summary: Issue once or reconcile the same attempt (operator)
+      description: |
+        New nodes require label. Reissue uses node_uid and a fresh request.
+        Repeat an uncertain write with exactly the same UUID and body. Never blindly retry with a new UUID.
+        Conflicting reuse returns 409. Expired or bound requests return 409.
+      parameters:
+        - in: header
+          name: Origin
+          required: false
+          description: Required and equal to the panel origin in Access mode.
+          schema: {type: string, format: uri}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt_id, profile]
+              oneOf:
+                - required: [mode, selection, label]
+                  not:
+                    anyOf:
+                      - required: [node_uid]
+                      - required: [request_id]
+                - required: [request_id]
+                  not: {required: [mode]}
+              anyOf:
+                - required: [label]
+                - required: [node_uid]
+              properties:
+                mode: {const: panel_first}
+                attempt_id: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'}
+                request_id: {$ref: '#/components/schemas/Digest'}
+                profile: {const: FULL_MANAGED_LOWER_NODE}
+                selection: {$ref: '#/components/schemas/Selection'}
+                label: {type: string, minLength: 1, maxLength: 80, pattern: '^(?!.*[\x00-\x1f\x7f]).*\S.*$'}
+                node_uid: {$ref: '#/components/schemas/Uid'}
+      responses:
+        '201':
+          description: One-time display, ten-minute validity
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Delivery'}
+                  - properties:
+                      short_code: {$ref: '#/components/schemas/Code'}
+        '200':
+          description: Identity recovered without redelivery
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Delivery'}
+                  - properties:
+                      short_code: {type: 'null'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v0/nodes:
+    get:
+      operationId: listNodes
+      summary: Observe ticket and heartbeat independently, matched by node_uid (reader or operator)
+      responses:
+        '200':
+          description: Neither consumption nor ONLINE proves SSH or provider readiness
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, nodes, received_at]
+                properties:
+                  ok: {const: true}
+                  received_at: {type: string, format: date-time}
+                  nodes:
+                    type: array
+                    items:
+                      type: object
+                      required: [node_uid, label, presence, lifecycle, registered_at, last_seen_at, revoked_at, report]
+                      properties:
+                        node_uid: {type: string}
+                        label: {type: string}
+                        lifecycle: {type: string}
+                        registered_at: {type: [string, 'null'], format: date-time}
+                        last_seen_at: {type: [string, 'null'], format: date-time}
+                        revoked_at: {type: [string, 'null'], format: date-time}
+                        report:
+                          oneOf:
+                            - {type: 'null'}
+                            - {$ref: '#/components/schemas/Heartbeat'}
+                        presence: {enum: [UNREGISTERED, REVOKED, PENDING, UNKNOWN, ONLINE, STALE, OFFLINE]}
+                        enrollment:
+                          type: object
+                          required: [profile, role, ticket_state, expires_at, ticket_id, claimed_at, selection, revision]
+                          properties:
+                            profile: {const: FULL_MANAGED_LOWER_NODE}
+                            role: {const: managed}
+                            ticket_id: {type: string}
+                            claimed_at: {type: [string, 'null'], format: date-time}
+                            revision: {type: integer, minimum: 0}
+                            selection:
+                              oneOf:
+                                - {type: 'null'}
+                                - {$ref: '#/components/schemas/Selection'}
+                                - {$ref: '#/components/schemas/PriorSelection'}
+                            ticket_state: {enum: [ISSUED, CONSUMED, EXPIRED, REVOKED, LOCKED]}
+                            expires_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /v0/nodes/{node_uid}/enrollment-selection:
+    post:
+      operationId: setEnrollmentSelection
+      summary: Record desired components on a claimed node without a new ticket or credential change
+      description: Operator only. Requires a consumed current ticket and active registration. A stale conflicting edit returns 409. This never installs or grants anything.
+      parameters:
+        - in: path
+          name: node_uid
+          required: true
+          schema: {$ref: '#/components/schemas/Uid'}
+        - in: header
+          name: Origin
+          description: Required in Access mode.
+          schema: {type: string, format: uri}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [selection, revision]
+              properties:
+                selection: {$ref: '#/components/schemas/Selection'}
+                revision: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Current desired state and revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, selection, revision]
+                properties:
+                  ok: {const: true}
+                  selection: {$ref: '#/components/schemas/Selection'}
+                  revision: {type: integer, minimum: 1}
+        default: {$ref: '#/components/responses/Failure'}
+  /.well-known/ghostfleet-enrollment:
+    servers: &nodeServers
+      - url: https://node.example.invalid
+    get:
+      operationId: discoverManagedEnrollment
+      security: []
+      responses:
+        '200':
+          description: Check node origin and expected digest before download
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, protocol, node_origin, artifact]
+                properties:
+                  ok: {const: true}
+                  protocol: {const: ghostfleet-managed-enrollment/v1}
+                  node_origin: {type: string, format: uri}
+                  artifact: {$ref: '#/components/schemas/Asset'}
+        default: {$ref: '#/components/responses/Failure'}
+  /enroll.sh:
+    servers: *nodeServers
+    get:
+      operationId: downloadEnrollmentEntry
+      security: []
+      responses:
+        '200':
+          description: Interactive POSIX script for a new node. Binds the deployment origin and current client and host digests.
+          content:
+            text/plain:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/managed-enrollment/requests:
+    servers: *nodeServers
+    post:
+      operationId: registerManagedEnrollmentRequest
+      security: []
+      description: Send SHA-256 of the ASCII hex secret, plus the approved bootstrap digest for first use. Keep the 32 random bytes encoded as lowercase hex in memory.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id]
+              properties:
+                request_id: {$ref: '#/components/schemas/Digest'}
+                bootstrap_sha256: {$ref: '#/components/schemas/Digest'}
+      responses:
+        '201': {$ref: '#/components/responses/Registration'}
+        '200': {$ref: '#/components/responses/Registration'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/managed-enrollment/claim:
+    servers: *nodeServers
+    post:
+      operationId: claimManagedEnrollment
+      security: []
+      summary: Target proves possession and consumes once. Do not automatically retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [short_code]
+              oneOf:
+                - required: [bootstrap_sha256]
+                  properties:
+                    short_code: {pattern: '^.{4}-.{6}$'}
+                  not:
+                    anyOf:
+                      - required: [request_id]
+                      - required: [request_secret]
+                      - required: [expected_node_uid]
+                - required: [request_id, request_secret]
+                  properties:
+                    short_code: {maxLength: 6}
+                  not: {required: [bootstrap_sha256]}
+              properties:
+                bootstrap_sha256: {$ref: '#/components/schemas/Digest'}
+                request_id: {$ref: '#/components/schemas/Digest'}
+                request_secret: {$ref: '#/components/schemas/Digest'}
+                short_code: {$ref: '#/components/schemas/Code'}
+                expected_node_uid: {$ref: '#/components/schemas/Uid'}
+      responses:
+        '200':
+          description: Store on target only. Never return the reporting token to the panel.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, node_uid, profile, reporting_token]
+                properties:
+                  ok: {const: true}
+                  profile: {const: FULL_MANAGED_LOWER_NODE}
+                  node_uid: {$ref: '#/components/schemas/Uid'}
+                  reporting_token: {type: string, pattern: '^gf_hb_[A-Za-z0-9_-]{43}$'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/nodes/{node_uid}/heartbeat:
+    servers: *nodeServers
+    post:
+      operationId: sendHeartbeat
+      security: [{ReportingBearer: []}]
+      parameters:
+        - in: path
+          name: node_uid
+          required: true
+          schema: {$ref: '#/components/schemas/Uid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Heartbeat'}
+      responses:
+        '200':
+          description: Received by the control plane
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, node_uid, received_at]
+                properties:
+                  ok: {const: true}
+                  node_uid: {$ref: '#/components/schemas/Uid'}
+                  received_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+components:
+  securitySchemes:
+    PanelBearer: {type: http, scheme: bearer}
+    AccessSession: {type: apiKey, in: cookie, name: CF_Authorization, description: Verified by the Access gateway and Worker}
+    ReportingBearer: {type: http, scheme: bearer}
+  responses:
+    Failure:
+      description: 400 malformed, 401 unauthenticated, 403 denied, 404 not found, 409 conflict, 410 expired, 413 too large, 415 wrong media type, 429 busy, 503 unavailable.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, error]
+            properties:
+              ok: {const: false}
+              error: {type: string}
+    Registration:
+      description: Pairing registered or already pending
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ok, expires_at]
+            properties:
+              ok: {const: true}
+              expires_at: {type: string, format: date-time}
+  schemas:
+    Digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Code: {type: string, pattern: '^([0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4}-)?[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{6}$'}
+    Uid: {type: string, pattern: '^node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'}
+    Asset:
+      type: object
+      additionalProperties: false
+      required: [url, sha256]
+      properties:
+        url: {type: string, format: uri}
+        sha256: {$ref: '#/components/schemas/Digest'}
+    Component:
+      enum: [reporter, ssh, tailscale, cloudflare, auto_update, k3s_agent]
+    Selection:
+      description: Linux managed role only. Cloudflare and K3s Agent are independent options. A selection alone grants no authority.
+      type: object
+      additionalProperties: false
+      required: [identity, components]
+      properties:
+        identity: {const: linux}
+        components:
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Component'}
+          allOf:
+            - contains: {const: reporter}
+            - contains: {const: ssh}
+            - contains: {const: tailscale}
+            - contains: {const: auto_update}
+    PriorSelection:
+      description: Read-only legacy preferences. Save as linux to adopt the current policy.
+      type: object
+      required: [identity, components]
+      properties:
+        identity: {enum: [cloud, server, compute]}
+        components: {type: array, items: {$ref: '#/components/schemas/Component'}}
+    SelectionOptions:
+      type: object
+      required: [identities, components, required, defaults]
+      properties:
+        identities: {type: array, items: {const: linux}}
+        components: {type: array, items: {$ref: '#/components/schemas/Component'}}
+        required: {type: array, items: {$ref: '#/components/schemas/Component'}}
+        defaults: {type: array, items: {$ref: '#/components/schemas/Component'}}
+    Guide:
+      type: object
+      additionalProperties: false
+      required: [ok, profile, stage, node_origin, requirements, command, client, artifact, selection_options, entry_url]
+      properties:
+        ok: {const: true}
+        profile: {const: FULL_MANAGED_LOWER_NODE}
+        stage: {const: host-reporter}
+        node_origin: {type: string, format: uri}
+        selection_options: {$ref: '#/components/schemas/SelectionOptions'}
+        entry_url: {type: string, format: uri}
+        command: {type: string, minLength: 1}
+        requirements: {type: array, items: {type: string}}
+        client: {$ref: '#/components/schemas/Asset'}
+        artifact: {$ref: '#/components/schemas/Asset'}
+    Delivery:
+      type: object
+      additionalProperties: false
+      required: [ok, ticket, short_code]
+      properties:
+        ok: {const: true}
+        short_code: {type: [string, 'null']}
+        ticket:
+          type: object
+          additionalProperties: false
+          required: [ticket_id, node_uid, expires_at, profile, role, bootstrap_sha256]
+          properties:
+            ticket_id: {type: string}
+            node_uid: {$ref: '#/components/schemas/Uid'}
+            expires_at: {type: string, format: date-time}
+            profile: {const: FULL_MANAGED_LOWER_NODE}
+            role: {const: managed}
+            bootstrap_sha256: {$ref: '#/components/schemas/Digest'}
+    Service: {enum: [active, inactive, failed, activating, deactivating, reloading, not_found, unknown]}
+    Heartbeat:
+      type: object
+      additionalProperties: false
+      required: [protocol, boot_id, reporter_version, services]
+      properties:
+        protocol: {const: ghostfleet-heartbeat/v1}
+        boot_id: {type: [string, 'null'], pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+        reporter_version: {type: string, pattern: '^[A-Za-z0-9._-]{1,40}$'}
+        services:
+          type: object
+          additionalProperties: false
+          required: [ssh, cloudflared, tailscaled]
+          properties:
+            ssh: {$ref: '#/components/schemas/Service'}
+            cloudflared: {$ref: '#/components/schemas/Service'}
+            tailscaled: {$ref: '#/components/schemas/Service'}

@@ -1,5 +1,9 @@
 # 纳管与心跳 / Enrollment and presence
 
+[添加节点与无界面客户端 / Add node and headless API](../api/README.md)
+
+[纳管必验项：逐口冷启动、换线与双通道读回 / Required per-uplink checks](UPLINKS.md)
+
 ### 现有 Reporter 与正式版 FULLY_MANAGED 的关系（2026-11-22）
 
 本文描述的现有 `join.sh` / Python installer 仍然只负责 GhostFleet reporter、systemd timer 和 heartbeat；它**不会**配置 SSH、Provider、DCR 或 Root helper。这是 ADR004 的既有轻量子能力，不能因 ADR007 的产品决策就误报已经升级。
@@ -34,6 +38,7 @@ The private broker can bind to `ManagedPanelDecisionReader.readManagedEnrollment
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix console-ui ci --ignore-scripts --no-audit --no-fund
 sh test/join-bootstrap.test.sh
 npm test
 npm run test:python
@@ -45,7 +50,7 @@ python3 test/live-presence.py --with-user-systemd
 
 `test:live` 启动仅绑定 loopback 的真实 Workerd/DO，使用合成凭据，验证并发领取、reporter、持久化重启和撤销。附加参数创建独立命名的临时用户 timer/service，验证凭据投递、journald、断网/恢复，最后删除测试状态。不会改 SSH、提供商或系统级 unit；没有 user manager 时附加测试明确失败，不报告为通过。全部测试属于作者/CI证据，不替代独立代码审查。
 
-构建产生 `dist/console`、`dist/installer.json`、`dist/wrangler.json`，同时派生 shell bootstrap 与 Python installer 的固定 SHA-256。面板命令先以已验证的 HTTPS 下载 shell 文件至私有临时目录，拒绝重定向并校验摘要，再执行。引导脚本完成 Linux/TTY/发行版/依赖预检，仅在缺 Python 时安装固定 python3 包，随后下载并核对 Python 安装器的字节数与摘要，再进入原交互领取流程。curl 的 3xx 响应即使返回 0 且正文摘要匹配也拒绝；wget 使用零重定向。短码由 Python getpass 隐藏输入，不进入 argv、URL 或环境变量。具体长期效果边界见 [ADR005](adr/005-pinned-posix-join-bootstrap.md)。
+构建产生 `dist/console`、`dist/installer.json`、`dist/wrangler.json`，同时派生 shell bootstrap 与 Python installer 的固定 SHA-256。面板命令先以已验证的 HTTPS 下载 shell 文件至私有临时目录，拒绝重定向并校验摘要，再执行。引导脚本完成 Linux/TTY/发行版/依赖预检，仅在缺 Python 时安装固定 python3 包，随后下载并核对 Python 安装器的字节数与摘要，再进入原交互领取流程。curl 的 3xx 响应即使返回 0 且正文摘要匹配也拒绝；wget 使用零重定向。短码在交互终端输入时可见，注意旁观者和录屏，不进入 argv、URL 或环境变量。具体长期效果边界见 [ADR005](adr/005-pinned-posix-join-bootstrap.md)。
 
 ### 实例发布的最短路径
 
@@ -130,7 +135,7 @@ A real NAS must still pass its owner-run local read-only Phase 0 for device iden
 
 ### 日常使用与修复
 
-Operator 登录面板，输入节点名称，创建票据；在目标机可信交互终端运行面板生成的一行命令。命令先验证下载的 shell，引导按需请求 sudo、检查并补齐缺失 Python，最后验证并运行 Python 安装器。已是 root 时不再调用 sudo；独立短码仍在隐藏终端提示中输入。客户端默认观察 `ssh.service`、`cloudflared-ssh.service`、`tailscaled.service`；实际 unit 名称不同，通过安装器 `--ssh-unit` / `--cloudflared-unit` / `--tailscaled-unit` 指定。不存在的服务显示“未安装/未找到”，不要伪装成活动。
+Operator 登录面板，输入节点名称，创建票据；在目标机可信交互终端运行面板生成的一行命令。命令先验证下载的 shell，引导按需请求 sudo、检查并补齐缺失 Python，最后验证并运行 Python 安装器。已是 root 时不再调用 sudo；独立短码在终端输入时可见。客户端默认观察 `ssh.service`（1.1.3 起仅在未找到该单元时再查 `sshd.service`）、`cloudflared-ssh.service`、`tailscaled.service`；实际 unit 名称不同，通过安装器 `--ssh-unit` / `--cloudflared-unit` / `--tailscaled-unit` 指定。不存在的服务显示“未安装/未找到”，不要伪装成活动。
 
 **服务观察的管理器范围：** reporter 使用 `systemctl --system show`，因此 `--ssh-unit` / `--cloudflared-unit` / `--tailscaled-unit` 只选择 system manager 中要查询的 unit 名称，不会切换到 `systemctl --user`。如果某服务只存在于某个用户的 systemd user manager，即使该 user unit 正在运行，system-level probe 仍会报告 `not_found`。这是观测范围不匹配，不代表服务或隧道已停止。不要为了让面板徽标变绿而擅自迁移/重建现有 provider unit。若确需 system-level unit 或 user-manager 原生观测，应作为单独的 owner-authorized 变更，保留原有执行用户、环境、凭据和回退路径，并先验证原生连接不中断。
 
@@ -213,7 +218,7 @@ Run the commands above: locked dependency install, Node/Python tests, determinis
 
 The build emits static assets, pinned shell/Python artifacts, both digests and the generated Wrangler configuration. Route two HTTPS origins to one Worker and protect the entire panel origin with Access. Keep the node origin limited to its machine endpoints and pinned installer. For a single Cloudflare Access sign-in, set `GHOSTFLEET_PANEL_AUTH_MODE=cloudflare_access`, the team's HTTPS `GHOSTFLEET_PANEL_ACCESS_ISSUER`, the panel application's `GHOSTFLEET_PANEL_ACCESS_AUD` and its operator's `GHOSTFLEET_PANEL_ACCESS_OWNER_EMAIL` in the private deployment overlay. The Worker verifies the signed application assertion and the operator identity, and requires the exact panel Origin on writes. Existing Bearer deployments can continue using distinct Operator and Read credentials through native secret tooling. Preserve the existing DO namespace, class, snapshot key and node UID values. Back up before rollout.
 
-The panel-generated command uses verified HTTPS, rejects redirects, verifies the shell digest before execution, then verifies the Python installer digest and byte count. curl requires HTTP 200 even if a 3xx body matches the pinned digest; GNU wget allows zero redirects. Download-tool configuration files cannot enable redirects or disable TLS checks. Only the one-time shim may install missing python3; the Python installer touches its own files and units, not SSH, provider policy or user authentication. The separate short code stays in the hidden local prompt. See ADR005 for the package boundary and failure recovery. Custom service-unit names are explicit options; absent units remain not_found. Config is0600 and passed with LoadCredential to a DynamicUser service. The reporter has bounded timeouts/responses, refuses redirects and uses no inherited HTTP proxy.
+The panel-generated command uses verified HTTPS, rejects redirects, verifies the shell digest before execution, then verifies the Python installer digest and byte count. curl requires HTTP 200 even if a 3xx body matches the pinned digest; GNU wget allows zero redirects. Download-tool configuration files cannot enable redirects or disable TLS checks. Only the one-time shim may install missing python3; the Python installer touches its own files and units, not SSH, provider policy or user authentication. The separate short code stays in a visible local prompt. Since 1.1.3 the default SSH observation tries `sshd.service` only when `ssh.service` is missing. See ADR005 for the package boundary and failure recovery. Custom service-unit names are explicit options; absent units remain not_found. Config is0600 and passed with LoadCredential to a DynamicUser service. The reporter has bounded timeouts/responses, refuses redirects and uses no inherited HTTP proxy.
 
 **Service-observation manager scope:** the reporter invokes `systemctl --system show`. The `--ssh-unit`, `--cloudflared-unit` and `--tailscaled-unit` options select unit names within the system manager; they do not switch to `systemctl --user`. A service that exists only in a user's systemd manager will therefore be reported as `not_found` even while that user unit is active. This is an observation-scope mismatch, not proof that the service or tunnel is down. Do not migrate or recreate an existing provider unit merely to improve a Panel badge. A system-unit migration or explicit user-manager probe is a separate owner-authorized change and must preserve the existing execution user, environment, credentials and rollback path while proving native connectivity remains intact.
 

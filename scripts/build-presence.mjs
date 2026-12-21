@@ -1,5 +1,6 @@
-// Deterministic static bundle; no package runtime or framework needed for the UI.
+// Package the prebuilt Console and the reviewed Linux assets without a runtime package manager.
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -91,6 +92,7 @@ function releaseConfig(args) {
   if (!hasManaged && Object.hasOwn(vars, 'GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256')) {
     throw new Error('MANAGED_BOOTSTRAP_INPUT_REQUIRED');
   }
+  if (Object.hasOwn(vars, 'GHOSTFLEET_ENROLLMENT_CLIENT_SHA256')) throw new Error('ENROLLMENT_CLIENT_PIN_IS_GENERATED');
   const managed = hasManaged ? readManagedBootstrap(args[5], args[7]) : null;
   return { deployment, target, managed };
 }
@@ -163,8 +165,12 @@ function writeReleaseConfig(release, built, assets) {
     vars: {
       ...deployment.vars,
       GHOSTFLEET_INSTALLER_SHA256: built.vars.GHOSTFLEET_INSTALLER_SHA256,
+      GHOSTFLEET_SIGNED_PRESENCE: signedIndex ? built.vars.GHOSTFLEET_INSTALLER_SHA256 : '',
       GHOSTFLEET_BOOTSTRAP_SHA256: built.vars.GHOSTFLEET_BOOTSTRAP_SHA256,
-      ...(release.managed ? { GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256: release.managed.sha256 } : {}),
+      ...(release.managed ? {
+        GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256: release.managed.sha256,
+        GHOSTFLEET_ENROLLMENT_CLIENT_SHA256: built.vars.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256,
+      } : {}),
     },
   };
   const content = JSON.stringify(merged, null, 2) + '\n';
@@ -187,13 +193,38 @@ try {
   process.exit(1);
 }
 
-const ui = ['index.html', 'app.js', 'presence.css', 'shared/console.css', 'shared/appearance.js', 'shared/first-use.js'];
+const ui = ['index.html', 'app.js', 'presence.css', 'enrollment.js', 'enrollment.css', 'shared/console.css', 'shared/appearance.js', 'shared/first-use.js'];
 const files = new Map(ui.map(file => [file, readFileSync(path.join(root, 'console', file))]));
 // Both assets run on Linux. Use their canonical LF bytes on every host.
 const linuxSource = file => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const script = Buffer.from(linuxSource('scripts/heartbeat.py'), 'utf8');
 const sha256 = sha(script);
 files.set('bootstrap/' + sha256 + '.py', script);
+// Release signing happens offline. Never infer a release from a moving branch.
+const signedIndex = process.env.GHOSTFLEET_PRESENCE_INDEX;
+if (signedIndex) {
+  if (!release) throw new Error('RELEASE_CONFIG_REQUIRED');
+  const raw = readFileSync(signedIndex);
+  const sig = readFileSync(signedIndex + '.sig');
+  const version = /^VERSION = '([0-9.]+)'$/m.exec(script.toString())[1];
+  const parts = raw.toString().split(' ');
+  const now = Math.floor(Date.now() / 1000);
+  if (raw.length > 512 || !sig.length || sig.length > 8192 || parts.length !== 6 ||
+      !raw.equals(Buffer.from('ghostfleet-presence/v1 stable ' + version + ' ' + sha256 + ' ' + parts[4] + ' ' + parts[5])) ||
+      !/^[0-9]{10}$/.test(parts[4]) || !/^[0-9]{10}\n$/.test(parts[5]) ||
+      Number(parts[4]) > now || now >= Number(parts[5]) || Number(parts[5]) - Number(parts[4]) > 86400) {
+    throw new Error('RELEASE_INDEX_MISMATCH');
+  }
+  const ring = process.env.GHOSTFLEET_PRESENCE_KEYRING;
+  if (!ring || !path.isAbsolute(ring) || !lstatSync(ring).isFile() ||
+      spawnSync('gpgv', ['--keyring', ring, path.resolve(signedIndex + '.sig'), '-'],
+        { input: raw, timeout: 10000 }).status !== 0 ||
+      !sig.equals(readFileSync(signedIndex + '.sig'))) {
+    throw new Error('RELEASE_SIGNATURE_INVALID');
+  }
+  files.set('bootstrap/stable.txt', raw);
+  files.set('bootstrap/stable.txt.sig', sig);
+}
 
 const joinTemplate = linuxSource('scripts/join.sh');
 if (joinTemplate.split('@INSTALLER_SHA256@').length !== 2 ||
@@ -207,6 +238,8 @@ const join = Buffer.from(joinText, 'utf8');
 const bootstrapSha256 = sha(join);
 files.set('bootstrap/' + bootstrapSha256 + '.sh', join);
 const managed = release?.managed;
+const client = managed && Buffer.from(linuxSource('scripts/enroll-managed.py'));
+if (client) files.set('bootstrap/' + sha(client) + '.enroll.py', client);
 if (managed) {
   if (managed.sha256 === sha256 || managed.sha256 === bootstrapSha256) {
     console.error('PRESENCE_RELEASE_CONFIG_ERROR MANAGED_BOOTSTRAP_REUSES_REPORTER');
@@ -238,11 +271,12 @@ config.main = '../src/adapters/cloudflare/index.js';
 config.assets.directory = './' + path.relative(out, assets).split(path.sep).join('/');
 config.vars.GHOSTFLEET_INSTALLER_SHA256 = sha256;
 config.vars.GHOSTFLEET_BOOTSTRAP_SHA256 = bootstrapSha256;
+if (client) config.vars.GHOSTFLEET_ENROLLMENT_CLIENT_SHA256 = sha(client);
 if (managed) config.vars.GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256 = managed.sha256;
 writeFileSync(path.join(out, 'wrangler.json'), JSON.stringify(config, null, 2) + '\n');
 writeFileSync(path.join(out, 'installer.json'), JSON.stringify({
   sha256, bytes: script.length, bootstrap_sha256: bootstrapSha256, bootstrap_bytes: join.length,
-  ...(managed ? { managed_bootstrap_sha256: managed.sha256, managed_bootstrap_bytes: managed.body.length } : {}),
+  ...(managed ? { enrollment_client_sha256: sha(client), managed_bootstrap_sha256: managed.sha256, managed_bootstrap_bytes: managed.body.length } : {}),
 }, null, 2) + '\n');
 if (release) {
   try {

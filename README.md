@@ -1,5 +1,7 @@
 # GhostFleet
 
+[首次纳管与无界面客户端 / First enrollment and headless API](api/README.md) · [OpenAPI 3.1](api/enrollment.openapi.yaml)
+
 **原生 SSH 远控，轻量纳管与节点状态。** Cloudflare Tunnel / Tailscale 把连接送到同一 OpenSSH；薄面板登记节点、签发一次性票据、管理上报凭据，展示最近心跳与本机服务状态。
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
@@ -35,6 +37,7 @@ Cloudflare SSH 仍未验收。原[分层排障回执](https://github.com/youling
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix console-ui ci --ignore-scripts --no-audit --no-fund
 sh test/join-bootstrap.test.sh
 npm test
 npm run test:python
@@ -48,7 +51,7 @@ npm run test:live
 
 **Native SSH transport, lightweight enrollment and presence.** Cloudflare Tunnel/Tailscale reach the same OpenSSH service. A thin panel registers nodes, issues reporting-only credentials and shows last-seen plus local service observations. Python standard-library oneshots run under systemd; diagnostics stay in journald. There is no resident command agent, execution API or job queue.
 
-The latest field receipt extends the previous three-node report to a fourth independently enrolled Linux node, with automatic heartbeats and a working direct path from the recorded management client. Four-node reporting is a dated observation, not a live availability guarantee or acceptance of every SSH path. The one-time join flow now uses a hash-pinned POSIX shell bootstrap; trusted CA certificates, curl or GNU wget, and sha256sum are prerequisites. Supported Debian/Ubuntu hosts use apt-get, and Fedora/RHEL-family hosts use dnf or yum, only when system python3 is missing. An existing Python below 3.10 fails without replacement; no system-wide upgrade runs. The shell artifact is verified before execution, and the short code remains a hidden terminal prompt. The Cloudflare SSH path remains unaccepted. A fresh read-only Fleet probe again observed DNS NXDOMAIN while the existing connector was running and its local readiness endpoint returned 200. Read back authoritative DNS, the actual published route and Access configuration before a fresh positive SSH session and denied-source/identity test. NXDOMAIN alone does not prove that a route is absent.
+The latest field receipt extends the previous three-node report to a fourth independently enrolled Linux node, with automatic heartbeats and a working direct path from the recorded management client. Four-node reporting is a dated observation, not a live availability guarantee or acceptance of every SSH path. The one-time join flow now uses a hash-pinned POSIX shell bootstrap; trusted CA certificates, curl or GNU wget, and sha256sum are prerequisites. Supported Debian/Ubuntu hosts use apt-get, and Fedora/RHEL-family hosts use dnf or yum, only when system python3 is missing. An existing Python below 3.10 fails without replacement; no system-wide upgrade runs. The shell artifact is verified before execution, and the terminal shows the short code as you type. The Cloudflare SSH path remains unaccepted. A fresh read-only Fleet probe again observed DNS NXDOMAIN while the existing connector was running and its local readiness endpoint returned 200. Read back authoritative DNS, the actual published route and Access configuration before a fresh positive SSH session and denied-source/identity test. NXDOMAIN alone does not prove that a route is absent.
 
 PR #109 integrates the missing-Python bootstrap; PR #110 integrates DynamicUser service observation and snapshot descriptor isolation. Source acceptance does not establish production rollout or the real system-unit canary. Successful heartbeats can contain an unknown service state; that does not prove the service stopped. See [ADR005](docs/adr/005-pinned-posix-join-bootstrap.md) for package effects and failure recovery.
 

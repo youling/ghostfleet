@@ -23,10 +23,14 @@ jobs:
           node-version: '22'
       - name: Locked development dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Locked Console dependencies
+        run: npm --prefix console-ui ci --ignore-scripts --no-audit --no-fund
       - name: POSIX bootstrap dependency-recovery regressions
         run: sh test/join-bootstrap.test.sh
       - name: Protocol and publication regressions
         run: npm test
+      - name: Browser enrollment with synthetic inputs
+        run: CHROMIUM_PATH="$(command -v google-chrome)" npm --prefix console-ui test
       - name: Python client regressions
         run: npm run test:python
       - name: Deterministic installer and Console build

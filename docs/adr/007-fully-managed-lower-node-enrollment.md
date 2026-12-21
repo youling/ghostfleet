@@ -1,6 +1,10 @@
 # ADR 007 — 真实 VPS 验证的全自动下位机纳管 / Fully managed lower-node enrollment
 
 状态：**ACCEPTED PRODUCT DIRECTION / IMPLEMENTATION IN PROGRESS**
+
+> #162 更新。新机默认面板先选身份和组件、签发短码，然后目标机运行固定 HTTPS 入口 `/enroll.sh`，只输入短码。域名来自部署配置。下文先配对再签发的流程保留给原身份重发和高级配对。新机短码只授权登记与上报，不产生 Provider 或 SSH 权限。详见 [API](../../api/README.md)。
+>
+> #162 supersedes the initial order for new hosts. Choose identity and components, issue a code, then run the deployment-bound HTTPS entry and enter only the code. Keep device-bound pairing for existing nodes. Registration and reporting alone confer no provider or SSH access.
 决策日期：2026-11-22
 Owner：Fleet Owner
 主线：GhostFleet #11；私有 DCR / Host 消费合同：ai-hub #300
@@ -57,7 +61,7 @@ Operator 登录受保护的 Panel，选择 `FULL_MANAGED_LOWER_NODE`。Panel/既
 目标机在可信终端执行 Panel 提供的命令。引导器：
 
 - 先验证 HTTPS origin、发行版本、字节数与 SHA-256，再执行任何下载内容；禁止未经校验的 `curl | sudo bash`。
-- 仅在交互式隐藏输入中读取短码；不得回显、写入 argv、URL、shell history、journal 或普通错误日志。
+- 按 #161 更新，短码在可信交互终端输入时可见，注意录屏。程序不得再次打印或写入 argv、URL、shell history、journal 或普通错误日志。
 - 在任何持久变更前完成 OS/systemd/架构/权限/网络/恢复能力预检；不兼容或未知时停止，并给出可恢复阶段。
 - 领取 ticket 时只消费一次，绑定原 Node UID 与 profile；Claim 是一次性引导授权，不是通用永久 root 密钥。
 - 在同一授权流程中依序安装/修复 GhostFleet reporter、原生管理传输、DCR 节点目标/策略与专用 root helper；每一阶段产生可查询的幂等 receipt。
