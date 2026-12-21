@@ -59,9 +59,18 @@ expired metadata, bad signatures, local drift, a lower version and different
 bytes at the same version all stop activation. The ordinary reporter stays
 unprivileged. Its response is never an update instruction. Manual and timed
 updates share the local lock and recovery journal. On activation failure the
-previous files are restored. If interrupted, the next check handles the
-journal before any network request. Stop the update timer before an approved
-manual rollback and use the previous pinned reporter with the same UID.
+previous files are restored. Version 1.1.6 provisions a separate root-only
+`/etc/ghostfleet/presence-recovery.py` copy from the verified installation.
+The systemd ExecCondition uses it to restore an interrupted upgrade before
+the next check, even when the replaced script cannot load. Recovery skips
+that check cycle. The guard and the updater share the same maintenance lock
+as pairing. A pending journal blocks a new claim. If the recovery copy or
+unit itself is missing, use the independently pinned manual upgrade route.
+Never overwrite an unfamiliar unit or an older trial timer in place.
+Disable and stop the update timer before an approved manual rollback and
+use the previous pinned reporter with the same UID. A stopped or disabled
+timer stays paused across maintenance. Check the timer after reboot and
+use explicit `enable-updates` only when resuming is safe.
 Withdraw the faulty release before resuming updates. Retiring or replacing a
 signer requires independent local trust maintenance.
 
@@ -72,3 +81,8 @@ signer requires independent local trust maintenance.
 节点会在开机后及联网恢复后的下一轮检查签名版本，失联期间不缓存管理命令。
 旧机从未安装更新器时，必须先按原身份和固定摘要引导一次。升级失败先恢复原文件，
 再用原节点的新心跳确认实际版本。此通道只覆盖 Linux 心跳上报器。
+
+1.1.6 首次启用更新时从已核版本建立独立的离线恢复副本。定时器先核对未决记录，
+发生中断时先还原并跳过此轮下载。重新配对与维护共用同一把锁。恢复文件或原单元
+本身损坏时走原身份和独立固定摘要的人工救援。回退前禁用并停止自动更新定时器，
+撤下故障版本后显式启用并独立读回。旧试验单元有差异时暂停，按原归属处理。

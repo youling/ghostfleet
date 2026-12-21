@@ -66,6 +66,12 @@ def read_proof(raw):
 
 def install(origin, raw, reporter_source):
     check_local_host()
+    with heartbeat.maintenance_lock():
+        heartbeat.require_clean_upgrade()
+        install_locked(origin, raw, reporter_source)
+
+
+def install_locked(origin, raw, reporter_source):
     check_install_paths()
     approved_origin = heartbeat.check_origin(origin)
     proof = read_proof(raw)
@@ -98,7 +104,7 @@ def maintenance(admin_check):
         status = 'PROFILE_UNKNOWN'
     print('GF_ADMIN_TASK_REQUIRED', status, 'OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
     try:
-        heartbeat.mutate(argparse.Namespace(action='enable-updates'))
+        heartbeat.mutate(argparse.Namespace(action='resume-updates'))
     except heartbeat.ClientError as error:
         print('GF_UPDATE_PENDING', str(error), file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired):

@@ -1,5 +1,6 @@
 """Isolated release transport and real filesystem. No network or systemd writes."""
 import hashlib
+import base64
 import importlib.util
 import json
 import os
@@ -68,6 +69,41 @@ class PresenceUpdates(unittest.TestCase):
             with self.assertRaisesRegex(hb.ClientError, 'UPDATE_UNIT_DRIFT'):
                 hb.update_units(True)
             self.assertEqual(hb.UPDATE_SERVICE.read_bytes(), b'other')
+
+    def test_disabled_timer_stays_disabled_until_explicit_enable(self):
+        with patch.object(hb, 'release_keyring', return_value=self.key):
+            hb.update_units(True)
+            self.system.reset_mock()
+            self.system.side_effect = hb.ClientError('TIMER_DISABLED')
+            hb.resume_updates()
+            self.system.assert_called_once_with('is-enabled', '--quiet', hb.UPDATE_TIMER.name)
+            self.system.side_effect = None
+            hb.update_units(True)
+            self.system.assert_any_call('enable', '--now', hb.UPDATE_TIMER.name)
+
+    def test_independent_condition_restores_unloadable_reporter_before_network(self):
+        with patch.object(hb, 'release_keyring', return_value=self.key):
+            hb.update_units(True)
+        self.assertIn(b'presence-recovery.py recover-interrupted', hb.UPDATE_SERVICE.read_bytes())
+        rescue = hb.CONFIG.with_name('presence-recovery.py')
+        self.assertEqual(rescue.read_bytes(), SOURCE)
+        manifest = hb.MANIFEST.read_bytes()
+        pending = dict(origin=ORIGIN, node_uid=json.loads(self.cfg)['node_uid'],
+                       reporter=base64.b64encode(SOURCE).decode(),
+                       manifest=base64.b64encode(manifest).decode())
+        hb.atomic_write(hb.upgrade_journal(), json.dumps(pending).encode(), 0o600)
+        hb.atomic_write(hb.SCRIPT, b'invalid syntax!', 0o755)
+        hb.atomic_write(hb.MANIFEST, b'{}', 0o600)
+        ns = {'__name__': 'rescue_fixture'}
+        exec(compile(rescue.read_bytes(), 'rescue_fixture', 'exec'), ns)
+        for name in ('SCRIPT', 'MANIFEST', 'SERVICE', 'TIMER', 'CONFIG', 'systemctl'):
+            ns[name] = getattr(hb, name)
+        ns['release_bytes'] = lambda *args: self.fail('network request during recovery')
+        self.assertEqual(ns['recover_interrupted'](), 1)
+        self.assertEqual(ns['recover_interrupted'](), 0)
+        self.assertEqual(hb.SCRIPT.read_bytes(), SOURCE)
+        self.assertEqual(hb.MANIFEST.read_bytes(), manifest)
+        self.assertFalse(hb.upgrade_journal().exists())
 
     def test_disconnect_reconnect_then_noop(self):
         self.enter(patch.object(hb, 'release_keyring', return_value=self.key))
