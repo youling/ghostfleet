@@ -8,10 +8,10 @@
 
 ### 默认身份与寻址
 
-已绑定的节点使用完整 MagicDNS 名。SSH 代理和 K3s HA 守护通过本机
+已绑定的节点使用完整 MagicDNS 名。SSH 代理两次只读核对本机 `tailscale status --json` 的完整 DNSName、地址归属和设备授权。K3s HA 守护通过本机
 `tailscale dns query --json` 解析，绕开 DHCP 写入的系统解析器。部署前分别
-核对本机和一个获准对端，确认当前 CLI 支持该命令和 JSON 字段。SSH 优先使用
-设备拥有的 IPv4，仅 IPv6 设备查询 AAAA。HA 保持 IPv4 范围。
+核对本机和一个获准对端，确认当前 CLI 支持所需命令和 JSON 字段。SSH 优先使用
+设备拥有的 IPv4，仅 IPv6 设备使用其 TS IPv6 地址。HA 保持 IPv4 范围。
 超时、歧义或身份不符时停止相应连接，禁止回落到旧地址、局域网 DNS 或短名。
 换网、续租后重验。原生 K3s、未使用代理的客户端和 Pod 的名称解析需单独验收。
 不改写系统全局 DNS、公共域名或 Kubernetes 服务发现。
@@ -333,10 +333,9 @@ This guide is a template. It does not deploy anything and contains no real hostn
 
 ### Identity and addressing defaults
 
-The SSH proxy and K3s HA guard query the local Tailscale forwarder directly
+The SSH proxy checks the exact MagicDNS name, address ownership, role and device ID twice in the read-only Tailscale status map. It needs no DNS management privileges. The K3s HA guard queries the local Tailscale forwarder directly
 with `tailscale dns query --json`. Verify CLI support and the response schema
-for Self and a permitted peer before rollout. SSH selects A for IPv4 owners
-and AAAA for IPv6-only devices. HA remains IPv4. Timeout, conflicting answers
+for Self and a permitted peer before rollout. SSH prefers Tailscale IPv4 and accepts IPv6-only devices. HA remains IPv4. Timeout, conflicting answers
 or changed identity stop the affected connection. Never retry via DHCP DNS,
 short names or stale addresses. Recheck after a lease or uplink change.
 Validate native K3s, other clients and Pods separately. This leaves global
