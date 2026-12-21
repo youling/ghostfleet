@@ -1,5 +1,16 @@
 # GhostFleet presence maintenance • Linux
 
+## Release downloads / 发行下载
+
+From 1.1.7 the updater identifies itself as GhostFleet-Reporter/1 on all three
+downloads. It sends no heartbeat credentials. UPDATE_{INDEX,SIGNATURE,ARTIFACT}_HTTP_{403,404}
+identifies the failed GET. Check delivery policy for 403 and published paths for 404.
+Neither status permits installing an unsigned file. Keep the previous version in place.
+
+从 1.1.7 起，索引、分离签名和程序下载均使用心跳相同的应用标识，不发送心跳凭据。
+错误码区分下载阶段。403 先核访问策略，404 复核已发布的路径和版本。两者均保留原版本，
+不得跳过签名。旧版如无法获取更新，沿原身份使用经独立核验的固定摘要升级流程。
+
 ## Provisioning and recovery
 
 For a reinstalled host, use the [rejoin checks](REINSTALL.md) to reconcile the

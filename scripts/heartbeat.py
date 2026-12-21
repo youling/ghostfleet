@@ -20,7 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.6'
+VERSION = '1.1.7'
+USER_AGENT = 'GhostFleet-Reporter/1'
 LOCK_DIR = Path('/run/ghostfleet-presence')
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
@@ -102,7 +103,7 @@ def check_origin(value: str, allow_loopback: bool = False) -> str:
 def post_json(origin: str, path: str, body: dict, token: str | None = None,
               allow_loopback: bool = False) -> dict:
     check_origin(origin, allow_loopback)
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'GhostFleet-Reporter/1'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': USER_AGENT}
     if token:
         if not TOKEN.fullmatch(token): raise ClientError('INVALID_REPORTING_TOKEN')
         headers['Authorization'] = 'Bearer ' + token
@@ -631,10 +632,17 @@ def release_bytes(origin, name, limit):
     url = check_origin(origin) + '/bootstrap/' + name
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(url, timeout=12) as response:
+        request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+        with opener.open(request, timeout=12) as response:
             if response.status != 200 or response.geturl() != url:
                 raise ClientError('UPDATE_RESPONSE_INVALID')
             raw = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (403, 404):
+            part = {'stable.txt': 'INDEX', 'stable.txt.sig': 'SIGNATURE'}.get(name, 'ARTIFACT')
+            raise ClientError(f'UPDATE_{part}_HTTP_{error.code}') from None
+        raise ClientError('UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL') from None
     except OSError:
         raise ClientError('UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL') from None
     if not raw or len(raw) > limit:

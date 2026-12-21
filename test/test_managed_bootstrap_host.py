@@ -67,7 +67,7 @@ class ManagedHostStageTests(unittest.TestCase):
 
     def test_signed_update_repair_preserves_claim_and_blocks_ambiguous_state(self):
         current = b"VERSION = '1.1.3'\n"
-        source = b"VERSION = '1.1.6'\n"
+        source = f"VERSION = '{heartbeat.VERSION}'\n".encode()
         release = (heartbeat.VERSION, hashlib.sha256(source).hexdigest())
         self.mocked(heartbeat, 'load_config', return_value=dict(origin=ORIGIN,node_uid=UID))
         self.mocked(heartbeat, 'read_installed', return_value=current)

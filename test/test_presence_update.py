@@ -53,6 +53,32 @@ class PresenceUpdates(unittest.TestCase):
         self.addCleanup(context.stop)
         return result
 
+    def test_release_gets_identify_reporter_without_credentials(self):
+        with patch.object(hb.urllib.request.OpenerDirector, 'open') as fetch:
+            response = fetch.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'ok'
+            for name in ('stable.txt', 'stable.txt.sig', DIGEST + '.py'):
+                response.geturl.return_value = ORIGIN + '/bootstrap/' + name
+                self.assertEqual(hb.release_bytes(ORIGIN, name, 10), b'ok')
+                req = fetch.call_args.args[0]
+                self.assertEqual(req.full_url, response.geturl.return_value)
+                self.assertEqual(req.get_method(), 'GET')
+                self.assertEqual(req.header_items(), [('User-agent', 'GhostFleet-Reporter/1')])
+                self.assertIsNone(req.data)
+
+    def test_release_error_identifies_step_without_response_text(self):
+        for name, part in [('stable.txt', 'INDEX'), ('stable.txt.sig', 'SIGNATURE'), (DIGEST + '.py', 'ARTIFACT')]:
+            for code in (403, 404, 503):
+                error = hb.urllib.error.HTTPError(ORIGIN, code, 'private reason', {}, None)
+                expected = (f'UPDATE_{part}_HTTP_{code}' if code != 503
+                            else 'UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL')
+                with patch.object(hb.urllib.request.OpenerDirector, 'open', side_effect=error) as fetch:
+                    with self.assertRaisesRegex(hb.ClientError, '^' + expected + '$'):
+                        hb.release_bytes(ORIGIN, name, 10)
+                    fetch.assert_called_once()
+                self.assertTrue(error.closed)
+
     def test_missing_trust_cannot_activate_timer(self):
         with self.assertRaisesRegex(hb.ClientError, 'TRUST_NOT_PROVISIONED'):
             hb.update_units(True)
