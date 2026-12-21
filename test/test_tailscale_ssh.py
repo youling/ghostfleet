@@ -5,6 +5,7 @@ import subprocess
 import sys
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -24,14 +25,34 @@ class TailscaleSSH(unittest.TestCase):
         self.status = {'BackendState': 'Running', 'Self': {'TailscaleIPs': ['100.64.0.3']},
                        'Peer': {'target-key': self.peer}}
 
-    def resolver(self, *addresses):
-        def resolve(name, port, *, type):
-            self.assertEqual((name, port, type), (self.host + '.', 22, socket.SOCK_STREAM))
-            return [(socket.AF_INET, type, 0, '', (address, port)) for address in addresses]
-        return resolve
-
     def select(self, *addresses):
-        return proxy.select_address(self.binding, self.status, self.resolver(*addresses))
+        fresh = dict(self.status, Peer={'target-key': dict(self.peer, TailscaleIPs=list(addresses))})
+        with patch.object(proxy, 'local_status', return_value=fresh):
+            return proxy.select_address(self.binding, self.status)
+
+    def test_ordinary_reader_needs_only_status_even_when_system_dns_is_down(self):
+        for address in ('100.64.0.1', 'fd7a:115c:a1e0::2'):
+            self.peer['TailscaleIPs'] = [address]
+            with patch.object(socket, 'getaddrinfo', side_effect=AssertionError), patch.object(
+                    proxy, 'tailscale_query', return_value=self.status) as cli:
+                self.assertEqual(proxy.select_address(self.binding, self.status), address)
+                cli.assert_called_once_with('status', '--json')
+
+    def test_no_dhcp_fallback_on_query_failure(self):
+        with patch.object(proxy, 'tailscale_query', side_effect=subprocess.TimeoutExpired('tailscale', 5)), patch.object(
+                socket, 'getaddrinfo') as system, self.assertRaises(subprocess.TimeoutExpired):
+            proxy.select_address(self.binding, self.status)
+        system.assert_not_called()
+
+    def test_reread_rejects_same_address_after_identity_or_role_change(self):
+        for change in ({'ID':'replacement'}, {'Tags':[]}, {'DNSName':'elsewhere.'},
+                       {'TailscaleIPs':['100.64.0.2']}, {'InNetworkMap':False}):
+            changed = dict(self.status, Peer={'target-key': dict(self.peer, **change)})
+            with patch.object(proxy, 'local_status', return_value=changed), self.assertRaises(proxy.BindingError):
+                proxy.select_address(self.binding, self.status)
+        self.status['Self']['DNSName'] = self.host
+        with self.assertRaises(proxy.BindingError):
+            self.select('100.64.0.1')
 
     def test_address_rotation_preserves_identity(self):
         self.assertEqual(self.select('100.64.0.1'), '100.64.0.1')

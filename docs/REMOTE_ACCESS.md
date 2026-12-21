@@ -8,6 +8,14 @@
 
 ### 默认身份与寻址
 
+已绑定的节点使用完整 MagicDNS 名。SSH 代理两次只读核对本机 `tailscale status --json` 的完整 DNSName、地址归属和设备授权。K3s HA 守护通过本机
+`tailscale dns query --json` 解析，绕开 DHCP 写入的系统解析器。部署前分别
+核对本机和一个获准对端，确认当前 CLI 支持所需命令和 JSON 字段。SSH 优先使用
+设备拥有的 IPv4，仅 IPv6 设备使用其 TS IPv6 地址。HA 保持 IPv4 范围。
+超时、歧义或身份不符时停止相应连接，禁止回落到旧地址、局域网 DNS 或短名。
+换网、续租后重验。原生 K3s、未使用代理的客户端和 Pod 的名称解析需单独验收。
+不改写系统全局 DNS、公共域名或 Kubernetes 服务发现。
+
 - Fleet 登记、纳管和跨 Agent 交接使用稳定的 `node_uid`。实例 owner 将它绑定到 Tailscale 登记的稳定设备 ID（`tailscale status --json` 的 `Peer.ID`）和批准的角色。长期受管机器优先采用专用设备 tag，由 Tailscale Grants 决定连通权限。
 - 已入网设备的自动化配置使用核验过的完整 MagicDNS 名。短名用于人工输入。仅在组件需要数值地址时，从当前 Tailscale 视图取值并核对地址属于已绑定设备。地址变化不要求重新登记，设备重新注册换了 ID 则须由 owner 核准新绑定。
 - 使用 [SSH 客户端样例](../config/ssh/ghostfleet.conf.example)。在 Linux 客户端将 [代理脚本](../scripts/tailscale-ssh.py) 安装到 `/usr/local/lib/ghostfleet/tailscale-ssh.py`，并由 owner 在 `/etc/ghostfleet/peers/node.json` 写入 `node_uid`、`node_id`、`host`（与 `HostName` 一致的完整 MagicDNS 名）、`port`（整数）和 `tag`。已获准的未打 tag 设备可改用十进制字符串 `user_id`。保护脚本、绑定和 SSH 配置的写权限。Windows 客户端将脚本及绑定放到受保护的本机路径，按本机 Python 入口调整 `ProxyCommand`。
@@ -324,6 +332,14 @@ systemctl status ssh cloudflared-ssh tailscaled
 This guide is a template. It does not deploy anything and contains no real hostnames, keys, tokens or account identifiers. Apply it only after the device owner authorizes the exact target and Cloudflare/Tailscale policy changes.
 
 ### Identity and addressing defaults
+
+The SSH proxy checks the exact MagicDNS name, address ownership, role and device ID twice in the read-only Tailscale status map. It needs no DNS management privileges. The K3s HA guard queries the local Tailscale forwarder directly
+with `tailscale dns query --json`. Verify CLI support and the response schema
+for Self and a permitted peer before rollout. SSH prefers Tailscale IPv4 and accepts IPv6-only devices. HA remains IPv4. Timeout, conflicting answers
+or changed identity stop the affected connection. Never retry via DHCP DNS,
+short names or stale addresses. Recheck after a lease or uplink change.
+Validate native K3s, other clients and Pods separately. This leaves global
+DNS, public names and Kubernetes service discovery unchanged.
 
 - Use the stable `node_uid` for fleet enrollment and agent handoffs. The instance owner binds it to the enrolled Tailscale device ID (`Peer.ID` in `tailscale status --json`) and an approved role. Prefer dedicated device tags for long-lived managed hosts. Use Tailscale Grants to control network admission.
 - Use the verified full MagicDNS name in automation for tailnet nodes. Reserve short names for interactive use. When a component needs a numeric address, derive it from current Tailscale state and check that it belongs to the bound device. An address change preserves the binding. Re-enrollment with a new device ID requires owner approval of the new binding.

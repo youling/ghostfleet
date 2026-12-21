@@ -29,6 +29,8 @@ jobs:
         run: npm test
       - name: Python client regressions
         run: npm run test:python
+      - name: Existing K3s member restart and peer isolation
+        run: python3 -B -m unittest discover -s k3s/ha
       - name: Deterministic installer and Console build
         run: npm run build
       - name: Real local Worker and Durable Object integration

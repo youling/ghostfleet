@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew K3s HA peer leases
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
