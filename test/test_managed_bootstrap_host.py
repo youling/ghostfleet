@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -35,10 +36,55 @@ class ManagedHostStageTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.config = Path(scratch.name) / 'presence.json'
         self.mocked(heartbeat, 'CONFIG', new=self.config)
+        self.mocked(heartbeat, 'LOCK_DIR', new=Path(scratch.name) / 'run')
+        if sys.platform != 'linux':
+            self.mocked(heartbeat, 'maintenance_lock')
         self.preflight = self.mocked(host, 'check_local_host')
         self.paths = self.mocked(host, 'check_install_paths')
         self.claim = self.mocked(heartbeat, 'post_json', return_value=RECEIPT)
         self.activate = self.mocked(heartbeat, 'install_claimed_reporter')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux flock')
+    def test_pairing_never_races_maintenance_or_claims_with_pending_recovery(self):
+        def verify_lock(*args):
+            with self.assertRaisesRegex(heartbeat.ClientError, 'MAINTENANCE_IN_PROGRESS'):
+                with heartbeat.maintenance_lock():
+                    self.fail('maintenance lock was free')
+            return RECEIPT
+        self.claim.side_effect = self.activate.side_effect = verify_lock
+        with heartbeat.maintenance_lock(), self.assertRaisesRegex(heartbeat.ClientError, 'MAINTENANCE_IN_PROGRESS'):
+            host.install(ORIGIN, RAW, b'reporter')
+        heartbeat.upgrade_journal().touch()
+        with self.assertRaisesRegex(heartbeat.ClientError, 'RECOVERY_REQUIRED'):
+            host.install(ORIGIN, RAW, b'reporter')
+        self.claim.assert_not_called()
+        heartbeat.upgrade_journal().unlink()
+        host.install(ORIGIN, RAW, b'reporter')
+        self.claim.assert_called_once()
+        self.activate.assert_called_once()
+
+    def test_host_warns_after_claim_without_reissuing(self):
+        with patch.object(sys, 'argv', ['host', '--origin', ORIGIN]), \
+                patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(RAW))), \
+                patch.object(sys, 'stdout', io.StringIO()) as out, \
+                patch.object(sys, 'stderr', io.StringIO()) as err, \
+                patch.object(heartbeat, 'uplink_snapshot', return_value={'p1': 'ADMIN_DOWN'}):
+            self.assertEqual(host.main(b'reporter'), 0)
+            self.assertIn('REPORTER_STARTED', out.getvalue())
+            self.assertIn('ADMIN_DOWN', err.getvalue())
+            self.assertNotIn(RECEIPT['reporting_token'], err.getvalue())
+            self.claim.assert_called_once()
+
+    def test_maintenance_does_not_equate_profile_with_remote_access(self):
+        with patch.object(host.subprocess,'run',return_value=host.subprocess.CompletedProcess([],0)) as check, \
+                patch.object(heartbeat,'mutate',side_effect=heartbeat.ClientError('UPDATE_TRUST_NOT_PROVISIONED')) as action, \
+                patch.object(sys,'stdout',io.StringIO()) as out, patch.object(sys,'stderr',io.StringIO()) as err:
+            host.maintenance(b'fixture')
+            self.assertEqual(check.call_args.kwargs['input'],b'fixture')
+            self.assertEqual(action.call_args.args[0].action,'resume-updates')
+            self.assertIn('PROFILE_OK OWNER_BINDING_AND_REMOTE_PROOF_PENDING',out.getvalue())
+            self.assertIn('UPDATE_TRUST_NOT_PROVISIONED',err.getvalue())
+            self.claim.assert_not_called()
 
     def test_short_entry_claim_never_replaces_installed_node(self):
         direct = {'short_code':'AB23-CD4567', 'bootstrap_sha256':'a'*64}

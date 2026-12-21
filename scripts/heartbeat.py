@@ -4,6 +4,7 @@
 from __future__ import annotations
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -19,7 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.3'
+VERSION = '1.1.6'
+LOCK_DIR = Path('/run/ghostfleet-presence')
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -471,9 +473,10 @@ def rollback_upgrade(config: dict) -> None:
     clear_upgrade_journal()
 
 
-def upgrade(args) -> None:
+def upgrade(args, source=None) -> None:
     """Upgrade an existing reporter without touching its credentials or units."""
-    source = Path(__file__).read_bytes()
+    if source is None:
+        source = Path(__file__).read_bytes()
     digest = hashlib.sha256(source).hexdigest()
     if args.sha256 != digest or MARKER.encode() not in source[:160]:
         raise ClientError('UPGRADE_ARTIFACT_DIGEST_MISMATCH')
@@ -514,7 +517,185 @@ def upgrade(args) -> None:
         rollback_upgrade(config)
         raise ClientError('GF_UPGRADE_FAILED_ROLLED_BACK') from None
     clear_upgrade_journal()
-    print('GF_UPGRADE_OK ' + VERSION)
+    print('GF_UPGRADE_OK ' + getattr(args, 'release_version', VERSION))
+
+
+UPDATE_SERVICE = SERVICE.with_name('ghostfleet-presence-update.service')
+UPDATE_TIMER = TIMER.with_name('ghostfleet-presence-update.timer')
+UPDATE_UNIT = b"""[Unit]
+Description=Check signed GhostFleet presence releases
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/python3 -I /etc/ghostfleet/presence-recovery.py recover-interrupted
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/ghostfleet-heartbeat.py check-update
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ghostfleet /usr/local/libexec
+RuntimeDirectory=ghostfleet-presence
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+"""
+UPDATE_SCHEDULE = b"""[Unit]
+Description=Retry GhostFleet presence updates after boot and network outages
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def release_keyring():
+    key = CONFIG.with_name('presence-release.gpg')
+    if not key.exists() and not key.is_symlink():
+        raise ClientError('UPDATE_TRUST_NOT_PROVISIONED')
+    if not read_installed(key, 65536) or not Path('/usr/bin/gpgv').is_file():
+        raise ClientError('UPDATE_VERIFIER_MISSING')
+    return key
+
+
+def update_units(enable):
+    units = [(UPDATE_SERVICE, UPDATE_UNIT), (UPDATE_TIMER, UPDATE_SCHEDULE)]
+    rescue = CONFIG.with_name('presence-recovery.py')
+    saved = None
+    if rescue.is_symlink() or rescue.exists():
+        saved = read_installed(rescue, 262144)
+        if MARKER.encode() not in saved[:160] or b"commands.add_parser('recover-interrupted')" not in saved:
+            raise ClientError('UPDATE_RECOVERY_DRIFT')
+    existing = []
+    for path, expected in units:
+        if path.exists() or path.is_symlink():
+            if read_installed(path, 4096) != expected:
+                raise ClientError('UPDATE_UNIT_DRIFT')
+            existing.append(path)
+    if enable:
+        safe_parent(CONFIG.parent, 0o700)
+        safe_parent(SERVICE.parent)
+        release_keyring()
+        load_config(CONFIG)
+        manifest = checked_manifest(read_installed(MANIFEST, 16384))
+        validate_units(manifest)
+        current = read_installed(SCRIPT, 262144)
+        if (hashlib.sha256(current).hexdigest() != manifest['files'][str(SCRIPT)] or
+                ("VERSION = '" + VERSION + "'").encode() not in current.splitlines() or
+                b"commands.add_parser('check-update')" not in current):
+            raise ClientError('UPDATE_BOOTSTRAP_REQUIRED')
+        # Keep a verified, independent copy. Automatic upgrades never change it.
+        if b"commands.add_parser('recover-interrupted')" not in current:
+            raise ClientError('UPDATE_BOOTSTRAP_REQUIRED')
+        if saved != current:
+            atomic_write(rescue, current, 0o600)
+        for path, expected in units:
+            if path not in existing:
+                atomic_write(path, expected, 0o644)
+        systemctl('daemon-reload')
+        systemctl('enable', '--now', UPDATE_TIMER.name)
+        systemctl('is-active', '--quiet', UPDATE_TIMER.name)
+        print('GF_UPDATE_TIMER_ACTIVE')
+    elif existing or rescue.exists():
+        if UPDATE_TIMER in existing:
+            systemctl('disable', '--now', UPDATE_TIMER.name)
+        for path in existing:
+            path.unlink()
+        rescue.unlink(missing_ok=True)
+        systemctl('daemon-reload')
+
+
+def resume_updates():
+    # A paired node may be offline or awaiting its release trust anchor.
+    # Never spend a second ticket or undo a working reporting identity.
+    try:
+        if UPDATE_TIMER.exists() or UPDATE_TIMER.is_symlink():
+            # An existing timer may have been stopped for rollback. Only an
+            # explicit enable-updates may override that operational decision.
+            systemctl('is-enabled', '--quiet', UPDATE_TIMER.name)
+            systemctl('is-active', '--quiet', UPDATE_TIMER.name)
+        update_units(True)
+    except ClientError as error:
+        print('GF_UPDATE_PENDING', str(error), file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        print('GF_UPDATE_PENDING LOCAL_CHECK_FAILED', file=sys.stderr)
+
+
+def release_bytes(origin, name, limit):
+    url = check_origin(origin) + '/bootstrap/' + name
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(url, timeout=12) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise ClientError('UPDATE_RESPONSE_INVALID')
+            raw = response.read(limit + 1)
+    except OSError:
+        raise ClientError('UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL') from None
+    if not raw or len(raw) > limit:
+        raise ClientError('UPDATE_SIZE_INVALID')
+    return raw
+
+
+def verified_release(origin, key):
+    raw = release_bytes(origin, 'stable.txt', 512)
+    sig = release_bytes(origin, 'stable.txt.sig', 8192)
+    with tempfile.TemporaryDirectory() as work:
+        doc, proof = Path(work)/'index', Path(work)/'index.sig'
+        doc.write_bytes(raw)
+        proof.write_bytes(sig)
+        result = subprocess.run(['/usr/bin/gpgv', '--homedir', work, '--keyring', str(key),
+                                 str(proof), str(doc)], timeout=10, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise ClientError('UPDATE_SIGNATURE_INVALID')
+    match = re.fullmatch(rb'ghostfleet-presence/v1 stable ([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}) ([a-f0-9]{64}) ([0-9]{10}) ([0-9]{10})\n', raw)
+    if not match:
+        raise ClientError('UPDATE_INDEX_INVALID')
+    version, digest, start, end = (s.decode('ascii') for s in match.groups())
+    if not (int(start) <= time.time() < int(end) <= int(start) + 86400):
+        raise ClientError('UPDATE_INDEX_EXPIRED_OR_FUTURE')
+    return version, digest
+
+
+def check_update():
+    # Called under the same maintenance lock as manual upgrade and removal.
+    for directory in (CONFIG.parent, SCRIPT.parent, SERVICE.parent):
+        safe_parent(directory)
+    config = load_config(CONFIG)
+    if upgrade_journal().exists() or upgrade_journal().is_symlink():
+        rollback_upgrade(config)
+        print('GF_UPGRADE_RECOVERED')
+        return
+    manifest = checked_manifest(read_installed(MANIFEST, 16384))
+    validate_units(manifest)
+    current = read_installed(SCRIPT, 262144)
+    old_digest = hashlib.sha256(current).hexdigest()
+    if manifest['files'][str(SCRIPT)] != old_digest:
+        raise ClientError('LOCAL_REPORTER_DRIFT')
+    origin = config['origin']
+    version, digest = verified_release(origin, release_keyring())
+    def number(value):
+        return tuple(map(int, value.split('.')))
+    def matches_version(source, value):
+        return source.splitlines().count(("VERSION = '" + value + "'").encode()) == 1
+    if not matches_version(current, VERSION):
+        raise ClientError('UPDATE_RUNNING_VERSION_CHANGED')
+    if number(version) <= number(VERSION):
+        if version == VERSION and digest == old_digest:
+            print('GF_UPGRADE_UNCHANGED ' + VERSION)
+            return
+        raise ClientError('UPDATE_DOWNGRADE_OR_REPACK')
+    source = release_bytes(origin, digest + '.py', 262144)
+    if hashlib.sha256(source).hexdigest() != digest or not matches_version(source, version):
+        raise ClientError('UPDATE_ARTIFACT_MISMATCH')
+    upgrade(argparse.Namespace(sha256=digest, expected_node_uid=config['node_uid'],
+                               origin=origin, release_version=version), source)
 
 def remove() -> None:
     if os.geteuid() != 0: raise ClientError('REMOVE_REQUIRES_ROOT')
@@ -526,6 +707,7 @@ def remove() -> None:
     for p in [SCRIPT, SERVICE, TIMER]:
         if p.exists() and hashlib.sha256(p.read_bytes()).hexdigest() != data['files'][str(p)]:
             raise ClientError('LOCAL_DRIFT_REVIEW_BEFORE_REMOVE')
+    update_units(False)
     systemctl('disable', '--now', TIMER.name); systemctl('stop', SERVICE.name)
     for p in [SCRIPT, SERVICE, TIMER, CONFIG, MANIFEST]:
         if p.is_symlink(): raise ClientError('TARGET_SYMLINK_REFUSED')
@@ -533,12 +715,11 @@ def remove() -> None:
     systemctl('daemon-reload')
     print('GF_REMOVED; REVOKE_REPORTING_IN_PANEL_SEPARATELY; SSH_UNCHANGED')
 
-def mutate(args) -> None:
-    if sys.platform != 'linux' or os.geteuid() != 0:
-        raise ClientError('LINUX_ROOT_REQUIRED')
+@contextmanager
+def maintenance_lock():
     import fcntl
 
-    lock_dir = Path('/run/ghostfleet-presence')
+    lock_dir = LOCK_DIR
     safe_parent(lock_dir, 0o700)
     fd = os.open(lock_dir / 'maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'rb') as lock:
@@ -546,15 +727,162 @@ def mutate(args) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ClientError('LOCAL_MAINTENANCE_IN_PROGRESS') from None
+        yield
+
+
+def require_clean_upgrade():
+    journal = upgrade_journal()
+    if journal.exists() or journal.is_symlink():
+        raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
+
+
+def recover_interrupted() -> int:
+    journal = upgrade_journal()
+    if journal.exists() or journal.is_symlink():
+        rollback_upgrade(load_config(CONFIG))
+        print('GF_UPGRADE_RECOVERED')
+        return 1  # ExecCondition skips the network check for this cycle.
+    return 0
+
+
+def mutate(args) -> int | None:
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ClientError('LINUX_ROOT_REQUIRED')
+    with maintenance_lock():
+        if args.action == 'recover-interrupted':
+            return recover_interrupted()
+        if args.action == 'check-update':
+            check_update()
+            return
         if args.action == 'upgrade':
             upgrade(args)
+            resume_updates()
             return
-        journal = upgrade_journal()
-        if journal.exists() or journal.is_symlink():
-            raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
+        require_clean_upgrade()
+        if args.action == 'enable-updates':
+            update_units(True)
+            return
+        if args.action == 'resume-updates':
+            resume_updates()
+            return
         if args.action == 'install': install(args)
         elif args.action == 'repair': repair()
-        else: remove()
+        elif args.action == 'remove':
+            remove()
+            return
+        else:
+            raise ClientError('UNKNOWN_MAINTENANCE_ACTION')
+        resume_updates()
+
+
+def uplink_snapshot(expected=(), sys_net=Path('/sys/class/net')):
+    """Read-only local hints. No network packets, identity claims or route changes."""
+    def ip(*args):
+        raw = subprocess.run(['/usr/sbin/ip', '-j', *args], check=True,
+                             capture_output=True, timeout=2).stdout
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError
+        return rows
+
+    def inventory():
+        return {path.name for path in sys_net.iterdir() if (path / 'device').exists()}
+
+    def links():
+        # ip -d also reports changing counters and timers. Compare only
+        # link identity, state and the bonding fields used by uplink_state.
+        result = {}
+        for row in ip('-d', 'link', 'show'):
+            link = {k: row.get(k) for k in ('ifindex', 'master', 'flags')}
+            info = row.get('linkinfo') or {}
+            if info.get('info_kind') == 'bond':
+                data = info.get('info_data', {})
+                link['linkinfo'] = {'info_kind': 'bond', 'info_data': {
+                    k: data.get(k) for k in ('mode', 'active_slave')}}
+            result[row['ifname']] = link
+        return result
+
+    def defaults():
+        # Ignore the ticking lifetime of IPv6 router advertisements.
+        return {family: [{k: v for k, v in row.items() if k != 'expires'}
+                         for row in ip(flag, 'route', 'show', 'default')]
+                for family, flag in [('inet', '-4'), ('inet6', '-6')]}
+
+    def address_sample(owners):
+        # A lease countdown and row ordering are not address transitions.
+        result = {}
+        for row in ip('address', 'show'):
+            name = row['ifname']
+            if name not in owners:
+                continue
+            if name in result:
+                raise ValueError
+            fields = ('family', 'local', 'prefixlen', 'scope', 'tentative', 'dadfailed', 'deprecated')
+            items = [{k: a.get(k) for k in fields} for a in row['addr_info'] if a.get('scope') == 'global']
+            result[name] = dict(ifindex=row['ifindex'], addr_info=sorted(items, key=json.dumps))
+        return result
+
+    try:
+        hardware, devices, routes = inventory(), links(), defaults()
+        owners = {devices[name].get('master') or name for name in hardware}
+        addresses = address_sample(owners)
+        # Check again across the sample. A cable move must not splice two paths.
+        if hardware != inventory() or devices != links() or routes != defaults() or addresses != address_sample(owners):
+            return {}
+        ports = hardware | set(expected)
+        return {name: uplink_state(name, devices, addresses, routes) if name in hardware else 'MISSING'
+                for name in sorted(ports)}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+        return {}
+
+
+def uplink_state(name, devices, addresses, routes):
+    link = devices[name]
+    if 'UP' not in link['flags']:
+        return 'ADMIN_DOWN'
+    if 'LOWER_UP' not in link['flags']:
+        return 'NO_CARRIER'
+    target = link.get('master') or name
+    owner = devices[target]
+    if target != name:
+        info = owner.get('linkinfo') or {}
+        data = info.get('info_data', {})
+        if info.get('info_kind') != 'bond' or data.get('mode') != 'active-backup':
+            return 'UNKNOWN'
+        active = data.get('active_slave')
+        if not active or devices[active].get('master') != target or owner.get('master'):
+            return 'UNKNOWN'
+        if active != name:
+            return 'STANDBY'
+    if not {'UP', 'LOWER_UP'} <= set(owner['flags']):
+        return 'UNKNOWN'
+    row = addresses[target]
+    if row['ifindex'] != owner['ifindex']:
+        return 'UNKNOWN'
+    families = {a['family'] for a in row['addr_info'] if a.get('scope') == 'global'
+                and a.get('local') and not any(a.get(k) for k in ('tentative', 'dadfailed', 'deprecated'))}
+    if not families:
+        return 'NO_ADDRESS'
+    for family in families:
+        for route in routes[family]:
+            if (route.get('dev') == target and route.get('type', 'unicast') == 'unicast'
+                    and route.get('dst') == 'default'
+                    and not {'linkdown', 'dead'} & set(route.get('flags', []))):
+                return 'ROUTE_CANDIDATE'
+    return 'NO_DEFAULT'
+
+
+def uplink_notice(expected=(), stream=None):
+    ports = uplink_snapshot(expected)
+    state = 'LOCAL_ONLY'
+    if not ports or any(v == 'UNKNOWN' for v in ports.values()):
+        state = 'UNKNOWN'
+    elif any(v not in ('ROUTE_CANDIDATE', 'STANDBY') for v in ports.values()) or \
+            'ROUTE_CANDIDATE' not in ports.values():
+        state = 'GAP'
+    print('GF_UPLINKS ' + json.dumps({'local': state, 'ports': ports,
+          'tailscale': 'UNVERIFIED', 'cloudflare': 'UNVERIFIED'}, sort_keys=True), file=stream)
+    return {'LOCAL_ONLY': 0, 'UNKNOWN': 2, 'GAP': 3}[state]
 
 
 def main() -> int:
@@ -565,6 +893,8 @@ def main() -> int:
     p.add_argument('--service-state-file', type=Path)
     p.add_argument('--allow-loopback-http', action='store_true', help='isolated local tests only; never permits public HTTP')
     commands.add_parser('probe')
+    p = commands.add_parser('uplinks', help='Local inspection only, not transport acceptance')
+    p.add_argument('--expect', action='append', default=[], metavar='INTERFACE')
     p = commands.add_parser('install')
     p.add_argument('--origin', required=True); p.add_argument('--ticket')
     mode = p.add_mutually_exclusive_group()
@@ -578,17 +908,27 @@ def main() -> int:
     p.add_argument('--expected-node-uid', required=True)
     p.add_argument('--sha256', required=True)
     commands.add_parser('repair'); commands.add_parser('remove')
+    commands.add_parser('check-update'); commands.add_parser('enable-updates')
+    commands.add_parser('recover-interrupted')
     args = parser.parse_args()
     try:
         if args.action == 'report':
             report(load_config(args.config, args.allow_loopback_http), args.allow_loopback_http, args.service_state_file)
         elif args.action == 'probe': probe()
-        else: mutate(args)
+        elif args.action == 'uplinks': return uplink_notice(args.expect)
+        else:
+            result = mutate(args)
+            if args.action == 'recover-interrupted':
+                return result
+            if args.action not in ('remove', 'check-update', 'enable-updates'):
+                uplink_notice(stream=sys.stderr)
         return 0
     except ClientError as error:
-        print('GF_ERROR ' + str(error), file=sys.stderr); return 1
+        print('GF_ERROR ' + str(error), file=sys.stderr)
+        return 255 if args.action == 'recover-interrupted' else 1
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        print('GF_ERROR LOCAL_OPERATION_FAILED; CHECK_CONFIG_THEN_REPAIR_OR_REISSUE_SAME_NODE', file=sys.stderr); return 1
+        print('GF_ERROR LOCAL_OPERATION_FAILED; CHECK_CONFIG_THEN_REPAIR_OR_REISSUE_SAME_NODE', file=sys.stderr)
+        return 255 if args.action == 'recover-interrupted' else 1
     except KeyboardInterrupt:
         print('GF_ERROR INTERRUPTED; DO_NOT_BLINDLY_REPEAT_CLAIM', file=sys.stderr); return 130
 

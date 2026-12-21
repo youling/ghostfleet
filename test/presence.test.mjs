@@ -6,6 +6,22 @@ import { prepare } from '../src/control-plane/http.js';
 import worker, { GhostFleetState } from '../src/adapters/cloudflare/worker.js';
 
 const clock = Date.parse('2026-11-01T00:00:00Z');
+test('stable index is restricted to the bound node origin and current build', async () => {
+  const pin='b'.repeat(64);
+  const config={...env,GHOSTFLEET_INSTALLER_SHA256:pin,GHOSTFLEET_SIGNED_PRESENCE:pin,
+    ASSETS:{fetch:async ()=>new Response('fixture')}};
+  for (const name of ['stable.txt','stable.txt.sig']) {
+    const url=env.GHOSTFLEET_NODE_ORIGIN+'/bootstrap/'+name;
+    const ok=await worker.fetch(new Request(url),config);
+    assert.equal(await ok.text(),'fixture');
+    assert.equal(ok.headers.get('cache-control'),'no-store');
+    const drift=await worker.fetch(new Request(url),{...config,GHOSTFLEET_SIGNED_PRESENCE:'c'.repeat(64)});
+    assert.equal(drift.status,404);
+    assert.notEqual((await worker.fetch(new Request(url+'?old=1'),config)).status,200);
+    const panel=await worker.fetch(new Request(env.GHOSTFLEET_PANEL_ORIGIN+'/bootstrap/'+name),config);
+    assert.notEqual(await panel.text(),'fixture');
+  }
+});
 const operator = 'synthetic-operator-'.repeat(4), reader = 'synthetic-reader-'.repeat(4);
 const env = { GHOSTFLEET_OPERATOR_TOKEN: operator, GHOSTFLEET_READ_TOKEN: reader,
   GHOSTFLEET_PANEL_ORIGIN: 'https://panel.example.invalid', GHOSTFLEET_NODE_ORIGIN: 'https://node.example.invalid' };

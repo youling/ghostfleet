@@ -1,0 +1,88 @@
+# GhostFleet presence maintenance • Linux
+
+## Provisioning and recovery
+
+For a reinstalled host, use the [rejoin checks](REINSTALL.md) to reconcile the
+original identity, transports and optional Kubernetes membership separately.
+
+For a fully managed node, require a separate administrator access check. The
+managed bootstrap uses the bundled read-only SSH profile checker. Even a
+successful local profile check leaves the Owner binding and independent
+remote proof pending. Record the authenticated controller, immutable node UID,
+host identity and actual execution privilege in the deployment's private
+inventory. Neither a successful heartbeat nor an SSH profile creates a grant.
+Do not add login keys or alter sudo or SSH policy from this installer.
+
+The signed updater covers the presence reporter only. It does not update SSH,
+privileged helpers, providers or workloads. Keep the existing enrollment and
+recovery channel. Windows needs a separate native rollout.
+
+1. Provision a reviewed, dedicated **public** binary OpenPGP release keyring
+   at `/etc/ghostfleet/presence-release.gpg` through trusted host provisioning.
+   The file must belong to root and must not allow group or other writes.
+   Install the distribution's `gpgv`. Never fetch the verification key from
+   a heartbeat response or the release server.
+2. Initial managed install, restore, repair and manual pinned upgrade attempt
+   local timer setup. `GF_UPDATE_PENDING` requires follow-up. On an older node,
+   first install the reviewed reporter through its existing UID- and
+   digest-pinned upgrade path. Repeating a short code only checks registration.
+3. With the current reporter and keyring in place, `enable-updates` can
+   reconcile the two fixed units. Check `ghostfleet-presence-update.timer`
+   and the journal of its matching service. The first check is scheduled
+   two minutes after boot and then 15 minutes after each run, plus up to
+   two minutes of jitter. A failed fetch leaves the installed version intact.
+4. Independently check that a fresh heartbeat reports the expected version
+   for the same UID. Timer activation alone does not prove a successful pull.
+
+## Publication
+
+Use canonical LF bytes of `scripts/heartbeat.py`. Sign exactly one ASCII line
+ending in LF with a detached OpenPGP signature, in a separate release process.
+
+```text
+ghostfleet-presence/v1 stable <major.minor.patch> <lowercase-sha256> <issued-unix> <expires-unix>
+```
+
+Set `GHOSTFLEET_PRESENCE_INDEX` to the local index path and put its signature at
+the same path with `.sig` appended. Set `GHOSTFLEET_PRESENCE_KEYRING` to the
+absolute path of the approved public keyring. Build the existing deployment
+release with `scripts/build-presence.mjs` and `gpgv` available. The builder checks
+the signature, version, digest and validity period. Renew the signed index
+before expiry (maximum lifetime 24 hours), even for unchanged bytes. Without
+a current index there is no automatic promotion. Use independent HTTPS
+readback of the two stable metadata paths and the content-addressed payload.
+
+## Failure handling
+
+The updater only fetches from the configured HTTPS origin. Redirects,
+expired metadata, bad signatures, local drift, a lower version and different
+bytes at the same version all stop activation. The ordinary reporter stays
+unprivileged. Its response is never an update instruction. Manual and timed
+updates share the local lock and recovery journal. On activation failure the
+previous files are restored. Version 1.1.6 provisions a separate root-only
+`/etc/ghostfleet/presence-recovery.py` copy from the verified installation.
+The systemd ExecCondition uses it to restore an interrupted upgrade before
+the next check, even when the replaced script cannot load. Recovery skips
+that check cycle. The guard and the updater share the same maintenance lock
+as pairing. A pending journal blocks a new claim. If the recovery copy or
+unit itself is missing, use the independently pinned manual upgrade route.
+Never overwrite an unfamiliar unit or an older trial timer in place.
+Disable and stop the update timer before an approved manual rollback and
+use the previous pinned reporter with the same UID. A stopped or disabled
+timer stays paused across maintenance. Check the timer after reboot and
+use explicit `enable-updates` only when resuming is safe.
+Withdraw the faulty release before resuming updates. Retiring or replacing a
+signer requires independent local trust maintenance.
+
+## 中文要点
+
+完整纳管要分别验收管理员通道、节点身份和更新状态。心跳成功仅证明上报成功。
+新机、恢复和旧机首次升级需由受信安装流程预置专用发行公钥。已具备更新器的
+节点会在开机后及联网恢复后的下一轮检查签名版本，失联期间不缓存管理命令。
+旧机从未安装更新器时，必须先按原身份和固定摘要引导一次。升级失败先恢复原文件，
+再用原节点的新心跳确认实际版本。此通道只覆盖 Linux 心跳上报器。
+
+1.1.6 首次启用更新时从已核版本建立独立的离线恢复副本。定时器先核对未决记录，
+发生中断时先还原并跳过此轮下载。重新配对与维护共用同一把锁。恢复文件或原单元
+本身损坏时走原身份和独立固定摘要的人工救援。回退前禁用并停止自动更新定时器，
+撤下故障版本后显式启用并独立读回。旧试验单元有差异时暂停，按原归属处理。

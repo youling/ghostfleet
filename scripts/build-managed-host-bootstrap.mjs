@@ -11,6 +11,7 @@ if (option !== '--output' || !output || extra.length) {
 const source = filename => Buffer.from(readFileSync(new URL(filename, import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
 const reporter = source('heartbeat.py').toString('base64');
 const host = source('managed-bootstrap-host.py').toString('base64');
+const adminCheck = source('verify-sshd-admin.sh').toString('base64');
 const script = Buffer.from(`#!/bin/sh
 # GhostFleet managed host stage. This artifact installs the reporter.
 exec /usr/bin/python3 -I -c '
@@ -21,7 +22,7 @@ sys.modules["heartbeat"] = module
 exec(compile(reporter, "heartbeat.py", "exec"), module.__dict__)
 host = types.ModuleType("managed_bootstrap_host")
 exec(compile(base64.b64decode("${host}"), "managed-bootstrap-host.py", "exec"), host.__dict__)
-raise SystemExit(host.main(reporter))
+raise SystemExit(host.main(reporter, base64.b64decode("${adminCheck}")))
 ' "$@"
 `);
 try {
