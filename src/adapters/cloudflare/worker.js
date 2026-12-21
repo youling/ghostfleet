@@ -43,6 +43,15 @@ export default {
       return json({ ok: true, protocol: 'ghostfleet-managed-enrollment/v1', node_origin: node, artifact });
     }
     if (isNode && request.method === 'GET' && u.pathname === '/enroll.sh') return enrollmentEntry(env);
+    if (isNode && request.method === 'GET' &&
+        ['/bootstrap/stable.txt', '/bootstrap/stable.txt.sig'].includes(u.pathname)) {
+      if (!env.ASSETS || env.GHOSTFLEET_SIGNED_PRESENCE !== env.GHOSTFLEET_INSTALLER_SHA256 ||
+          !/^[0-9a-f]{64}$/.test(env.GHOSTFLEET_SIGNED_PRESENCE ?? '')) return denied('RELEASE_UNAVAILABLE', 404);
+      const asset = await env.ASSETS.fetch(request);
+      return new Response(asset.body, { status: asset.status, headers: {
+        'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream',
+      } });
+    }
     const nodeRoute = /^\/v1\/enrollment-tickets\/ticket-[0-9a-f-]+\/claim$/.test(u.pathname) ||
       ['/v1/managed-enrollment/requests', '/v1/managed-enrollment/claim'].includes(u.pathname) ||
       /^\/v1\/nodes\/node-[0-9a-f-]+\/heartbeat$/.test(u.pathname);

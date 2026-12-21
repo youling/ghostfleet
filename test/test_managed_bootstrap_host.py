@@ -53,6 +53,17 @@ class ManagedHostStageTests(unittest.TestCase):
             self.assertNotIn(RECEIPT['reporting_token'], err.getvalue())
             self.claim.assert_called_once()
 
+    def test_maintenance_does_not_equate_profile_with_remote_access(self):
+        with patch.object(host.subprocess,'run',return_value=host.subprocess.CompletedProcess([],0)) as check, \
+                patch.object(heartbeat,'mutate',side_effect=heartbeat.ClientError('UPDATE_TRUST_NOT_PROVISIONED')) as action, \
+                patch.object(sys,'stdout',io.StringIO()) as out, patch.object(sys,'stderr',io.StringIO()) as err:
+            host.maintenance(b'fixture')
+            self.assertEqual(check.call_args.kwargs['input'],b'fixture')
+            self.assertEqual(action.call_args.args[0].action,'enable-updates')
+            self.assertIn('PROFILE_OK OWNER_BINDING_AND_REMOTE_PROOF_PENDING',out.getvalue())
+            self.assertIn('UPDATE_TRUST_NOT_PROVISIONED',err.getvalue())
+            self.claim.assert_not_called()
+
     def test_short_entry_claim_never_replaces_installed_node(self):
         direct = {'short_code':'AB23-CD4567', 'bootstrap_sha256':'a'*64}
         raw = json.dumps(direct).encode()

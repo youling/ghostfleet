@@ -1,5 +1,6 @@
 // Package the prebuilt Console and the reviewed Linux assets without a runtime package manager.
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -164,6 +165,7 @@ function writeReleaseConfig(release, built, assets) {
     vars: {
       ...deployment.vars,
       GHOSTFLEET_INSTALLER_SHA256: built.vars.GHOSTFLEET_INSTALLER_SHA256,
+      GHOSTFLEET_SIGNED_PRESENCE: signedIndex ? built.vars.GHOSTFLEET_INSTALLER_SHA256 : '',
       GHOSTFLEET_BOOTSTRAP_SHA256: built.vars.GHOSTFLEET_BOOTSTRAP_SHA256,
       ...(release.managed ? {
         GHOSTFLEET_MANAGED_BOOTSTRAP_SHA256: release.managed.sha256,
@@ -198,6 +200,31 @@ const linuxSource = file => readFileSync(path.join(root, file), 'utf8').replace(
 const script = Buffer.from(linuxSource('scripts/heartbeat.py'), 'utf8');
 const sha256 = sha(script);
 files.set('bootstrap/' + sha256 + '.py', script);
+// Release signing happens offline. Never infer a release from a moving branch.
+const signedIndex = process.env.GHOSTFLEET_PRESENCE_INDEX;
+if (signedIndex) {
+  if (!release) throw new Error('RELEASE_CONFIG_REQUIRED');
+  const raw = readFileSync(signedIndex);
+  const sig = readFileSync(signedIndex + '.sig');
+  const version = /^VERSION = '([0-9.]+)'$/m.exec(script.toString())[1];
+  const parts = raw.toString().split(' ');
+  const now = Math.floor(Date.now() / 1000);
+  if (raw.length > 512 || !sig.length || sig.length > 8192 || parts.length !== 6 ||
+      !raw.equals(Buffer.from('ghostfleet-presence/v1 stable ' + version + ' ' + sha256 + ' ' + parts[4] + ' ' + parts[5])) ||
+      !/^[0-9]{10}$/.test(parts[4]) || !/^[0-9]{10}\n$/.test(parts[5]) ||
+      Number(parts[4]) > now || now >= Number(parts[5]) || Number(parts[5]) - Number(parts[4]) > 86400) {
+    throw new Error('RELEASE_INDEX_MISMATCH');
+  }
+  const ring = process.env.GHOSTFLEET_PRESENCE_KEYRING;
+  if (!ring || !path.isAbsolute(ring) || !lstatSync(ring).isFile() ||
+      spawnSync('gpgv', ['--keyring', ring, path.resolve(signedIndex + '.sig'), '-'],
+        { input: raw, timeout: 10000 }).status !== 0 ||
+      !sig.equals(readFileSync(signedIndex + '.sig'))) {
+    throw new Error('RELEASE_SIGNATURE_INVALID');
+  }
+  files.set('bootstrap/stable.txt', raw);
+  files.set('bootstrap/stable.txt.sig', sig);
+}
 
 const joinTemplate = linuxSource('scripts/join.sh');
 if (joinTemplate.split('@INSTALLER_SHA256@').length !== 2 ||

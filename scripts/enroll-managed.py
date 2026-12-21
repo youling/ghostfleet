@@ -258,6 +258,8 @@ def main():
             trusted = first_use(domain, pin)
             if panel_first and already_reporting(origin_for(domain)):
                 print('GF_ENROLL_UNCHANGED REPORTER_RECENT_SUCCESS')
+                print('GF_ADMIN_TASK_REQUIRED OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
+                print('GF_UPDATE_STATUS_UNVERIFIED CHECK_SIGNED_UPDATE_TIMER')
                 print('切换网口后请逐口复验 TS 和 CF。Recheck both transports on each uplink after a change.')
                 print('已在此控制端登记，本机近期上报成功。未做更改。请在面板原节点配置身份和组件。')
                 print('Already registered here. Recent local report succeeded. No changes. Configure the existing node in the panel.')

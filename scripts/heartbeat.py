@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.4'
+VERSION = '1.1.5'
 UID = re.compile(r'node-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TICKET = re.compile(r'ticket-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 TOKEN = re.compile(r'gf_hb_[A-Za-z0-9_-]{43}')
@@ -471,9 +471,10 @@ def rollback_upgrade(config: dict) -> None:
     clear_upgrade_journal()
 
 
-def upgrade(args) -> None:
+def upgrade(args, source=None) -> None:
     """Upgrade an existing reporter without touching its credentials or units."""
-    source = Path(__file__).read_bytes()
+    if source is None:
+        source = Path(__file__).read_bytes()
     digest = hashlib.sha256(source).hexdigest()
     if args.sha256 != digest or MARKER.encode() not in source[:160]:
         raise ClientError('UPGRADE_ARTIFACT_DIGEST_MISMATCH')
@@ -514,7 +515,167 @@ def upgrade(args) -> None:
         rollback_upgrade(config)
         raise ClientError('GF_UPGRADE_FAILED_ROLLED_BACK') from None
     clear_upgrade_journal()
-    print('GF_UPGRADE_OK ' + VERSION)
+    print('GF_UPGRADE_OK ' + getattr(args, 'release_version', VERSION))
+
+
+UPDATE_SERVICE = SERVICE.with_name('ghostfleet-presence-update.service')
+UPDATE_TIMER = TIMER.with_name('ghostfleet-presence-update.timer')
+UPDATE_UNIT = b"""[Unit]
+Description=Check signed GhostFleet presence releases
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/ghostfleet-heartbeat.py check-update
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ghostfleet /usr/local/libexec
+RuntimeDirectory=ghostfleet-presence
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+"""
+UPDATE_SCHEDULE = b"""[Unit]
+Description=Retry GhostFleet presence updates after boot and network outages
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def release_keyring():
+    key = CONFIG.with_name('presence-release.gpg')
+    if not key.exists() and not key.is_symlink():
+        raise ClientError('UPDATE_TRUST_NOT_PROVISIONED')
+    if not read_installed(key, 65536) or not Path('/usr/bin/gpgv').is_file():
+        raise ClientError('UPDATE_VERIFIER_MISSING')
+    return key
+
+
+def update_units(enable):
+    units = [(UPDATE_SERVICE, UPDATE_UNIT), (UPDATE_TIMER, UPDATE_SCHEDULE)]
+    existing = []
+    for path, expected in units:
+        if path.exists() or path.is_symlink():
+            if read_installed(path, 4096) != expected:
+                raise ClientError('UPDATE_UNIT_DRIFT')
+            existing.append(path)
+    if enable:
+        safe_parent(CONFIG.parent, 0o700)
+        safe_parent(SERVICE.parent)
+        release_keyring()
+        load_config(CONFIG)
+        manifest = checked_manifest(read_installed(MANIFEST, 16384))
+        validate_units(manifest)
+        current = read_installed(SCRIPT, 262144)
+        if (hashlib.sha256(current).hexdigest() != manifest['files'][str(SCRIPT)] or
+                ("VERSION = '" + VERSION + "'").encode() not in current.splitlines() or
+                b"commands.add_parser('check-update')" not in current):
+            raise ClientError('UPDATE_BOOTSTRAP_REQUIRED')
+        for path, expected in units:
+            if path not in existing:
+                atomic_write(path, expected, 0o644)
+        systemctl('daemon-reload')
+        systemctl('enable', '--now', UPDATE_TIMER.name)
+        systemctl('is-active', '--quiet', UPDATE_TIMER.name)
+        print('GF_UPDATE_TIMER_ACTIVE')
+    elif existing:
+        if UPDATE_TIMER in existing:
+            systemctl('disable', '--now', UPDATE_TIMER.name)
+        for path in existing:
+            path.unlink()
+        systemctl('daemon-reload')
+
+
+def resume_updates():
+    # A paired node may be offline or awaiting its release trust anchor.
+    # Never spend a second ticket or undo a working reporting identity.
+    try:
+        update_units(True)
+    except ClientError as error:
+        print('GF_UPDATE_PENDING', str(error), file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        print('GF_UPDATE_PENDING LOCAL_CHECK_FAILED', file=sys.stderr)
+
+
+def release_bytes(origin, name, limit):
+    url = check_origin(origin) + '/bootstrap/' + name
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(url, timeout=12) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise ClientError('UPDATE_RESPONSE_INVALID')
+            raw = response.read(limit + 1)
+    except OSError:
+        raise ClientError('UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL') from None
+    if not raw or len(raw) > limit:
+        raise ClientError('UPDATE_SIZE_INVALID')
+    return raw
+
+
+def verified_release(origin, key):
+    raw = release_bytes(origin, 'stable.txt', 512)
+    sig = release_bytes(origin, 'stable.txt.sig', 8192)
+    with tempfile.TemporaryDirectory() as work:
+        doc, proof = Path(work)/'index', Path(work)/'index.sig'
+        doc.write_bytes(raw)
+        proof.write_bytes(sig)
+        result = subprocess.run(['/usr/bin/gpgv', '--homedir', work, '--keyring', str(key),
+                                 str(proof), str(doc)], timeout=10, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise ClientError('UPDATE_SIGNATURE_INVALID')
+    match = re.fullmatch(rb'ghostfleet-presence/v1 stable ([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}) ([a-f0-9]{64}) ([0-9]{10}) ([0-9]{10})\n', raw)
+    if not match:
+        raise ClientError('UPDATE_INDEX_INVALID')
+    version, digest, start, end = (s.decode('ascii') for s in match.groups())
+    if not (int(start) <= time.time() < int(end) <= int(start) + 86400):
+        raise ClientError('UPDATE_INDEX_EXPIRED_OR_FUTURE')
+    return version, digest
+
+
+def check_update():
+    # Called under the same maintenance lock as manual upgrade and removal.
+    for directory in (CONFIG.parent, SCRIPT.parent, SERVICE.parent):
+        safe_parent(directory)
+    config = load_config(CONFIG)
+    if upgrade_journal().exists() or upgrade_journal().is_symlink():
+        rollback_upgrade(config)
+        print('GF_UPGRADE_RECOVERED')
+        return
+    manifest = checked_manifest(read_installed(MANIFEST, 16384))
+    validate_units(manifest)
+    current = read_installed(SCRIPT, 262144)
+    old_digest = hashlib.sha256(current).hexdigest()
+    if manifest['files'][str(SCRIPT)] != old_digest:
+        raise ClientError('LOCAL_REPORTER_DRIFT')
+    origin = config['origin']
+    version, digest = verified_release(origin, release_keyring())
+    def number(value):
+        return tuple(map(int, value.split('.')))
+    def matches_version(source, value):
+        return source.splitlines().count(("VERSION = '" + value + "'").encode()) == 1
+    if not matches_version(current, VERSION):
+        raise ClientError('UPDATE_RUNNING_VERSION_CHANGED')
+    if number(version) <= number(VERSION):
+        if version == VERSION and digest == old_digest:
+            print('GF_UPGRADE_UNCHANGED ' + VERSION)
+            return
+        raise ClientError('UPDATE_DOWNGRADE_OR_REPACK')
+    source = release_bytes(origin, digest + '.py', 262144)
+    if hashlib.sha256(source).hexdigest() != digest or not matches_version(source, version):
+        raise ClientError('UPDATE_ARTIFACT_MISMATCH')
+    upgrade(argparse.Namespace(sha256=digest, expected_node_uid=config['node_uid'],
+                               origin=origin, release_version=version), source)
 
 def remove() -> None:
     if os.geteuid() != 0: raise ClientError('REMOVE_REQUIRES_ROOT')
@@ -526,6 +687,7 @@ def remove() -> None:
     for p in [SCRIPT, SERVICE, TIMER]:
         if p.exists() and hashlib.sha256(p.read_bytes()).hexdigest() != data['files'][str(p)]:
             raise ClientError('LOCAL_DRIFT_REVIEW_BEFORE_REMOVE')
+    update_units(False)
     systemctl('disable', '--now', TIMER.name); systemctl('stop', SERVICE.name)
     for p in [SCRIPT, SERVICE, TIMER, CONFIG, MANIFEST]:
         if p.is_symlink(): raise ClientError('TARGET_SYMLINK_REFUSED')
@@ -546,15 +708,27 @@ def mutate(args) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ClientError('LOCAL_MAINTENANCE_IN_PROGRESS') from None
+        if args.action == 'check-update':
+            check_update()
+            return
+        if args.action == 'enable-updates':
+            update_units(True)
+            return
         if args.action == 'upgrade':
             upgrade(args)
+            resume_updates()
             return
         journal = upgrade_journal()
         if journal.exists() or journal.is_symlink():
             raise ClientError('UPGRADE_RECOVERY_REQUIRED_RERUN_PINNED_UPGRADE')
         if args.action == 'install': install(args)
         elif args.action == 'repair': repair()
-        else: remove()
+        elif args.action == 'remove':
+            remove()
+            return
+        else:
+            raise ClientError('UNKNOWN_MAINTENANCE_ACTION')
+        resume_updates()
 
 
 def uplink_snapshot(expected=(), sys_net=Path('/sys/class/net')):
@@ -690,6 +864,7 @@ def main() -> int:
     p.add_argument('--expected-node-uid', required=True)
     p.add_argument('--sha256', required=True)
     commands.add_parser('repair'); commands.add_parser('remove')
+    commands.add_parser('check-update'); commands.add_parser('enable-updates')
     args = parser.parse_args()
     try:
         if args.action == 'report':
@@ -698,7 +873,7 @@ def main() -> int:
         elif args.action == 'uplinks': return uplink_notice(args.expect)
         else:
             mutate(args)
-            if args.action != 'remove':
+            if args.action not in ('remove', 'check-update', 'enable-updates'):
                 uplink_notice(stream=sys.stderr)
         return 0
     except ClientError as error:

@@ -87,13 +87,33 @@ def install(origin, raw, reporter_source):
     heartbeat.install_claimed_reporter(config, reporter_source, existing)
 
 
-def main(reporter_source):
+def maintenance(admin_check):
+    """Enrollment alone never attests remote administrator access."""
+    try:
+        profile = subprocess.run(['/bin/sh', '-s'], input=admin_check,
+            env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        status = 'PROFILE_OK' if profile.returncode == 0 else 'PROFILE_REVIEW_REQUIRED'
+    except (OSError, subprocess.TimeoutExpired):
+        status = 'PROFILE_UNKNOWN'
+    print('GF_ADMIN_TASK_REQUIRED', status, 'OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
+    try:
+        heartbeat.mutate(argparse.Namespace(action='enable-updates'))
+    except heartbeat.ClientError as error:
+        print('GF_UPDATE_PENDING', str(error), file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        print('GF_UPDATE_PENDING LOCAL_CHECK_FAILED', file=sys.stderr)
+
+
+def main(reporter_source, admin_check=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', required=True)
     args = parser.parse_args()
     try:
         install(args.origin, sys.stdin.buffer.read(1025), reporter_source)
         print('GF_MANAGED_HOST_STAGE_OK REPORTER_STARTED')
+        if admin_check:
+            maintenance(admin_check)
         heartbeat.uplink_notice(stream=sys.stderr)
         return 0
     except heartbeat.ClientError as error:
