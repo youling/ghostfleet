@@ -137,6 +137,14 @@ paths:
                         label: {type: string}
                         lifecycle: {type: string}
                         registered_at: {type: [string, 'null'], format: date-time}
+                        rejoin:
+                          type: object
+                          description: Present after same-UID recovery. Correlate with independent proofs of prior access. Never grants a role.
+                          additionalProperties: false
+                          required: [id, state]
+                          properties:
+                            id: {type: string, format: uuid}
+                            state: {enum: [WAIT_FOR_CURRENT_BOOT, CHECK_ORIGINAL_ACCESS, REVOKED]}
                         last_seen_at: {type: [string, 'null'], format: date-time}
                         revoked_at: {type: [string, 'null'], format: date-time}
                         report:

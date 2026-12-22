@@ -100,8 +100,21 @@ test('restoring a reporter-only node keeps the prior token until a same-UID clai
   const restored = claim(state, issued.data, { expected_node_uid: uid, restore: true });
   assert.equal(restored.status, 200);
   assert.equal(restored.data.node_uid, uid);
+  const row = () => send(state, 'GET', '/v0/nodes').data.nodes.find(n => n.node_uid === uid);
+  const original = row().rejoin;
+  assert.equal(original.state, 'WAIT_FOR_CURRENT_BOOT');
+  assert.match(original.id, /^[a-f0-9-]{36}$/);
   assert.equal(heartbeat(state, uid, token).status, 401);
   assert.equal(heartbeat(state, uid, restored.data.reporting_token).status, 200);
+  assert.deepEqual(row().rejoin, { ...original, state: 'CHECK_ORIGINAL_ACCESS' });
+  assert.equal(heartbeat(state, uid, restored.data.reporting_token, { ...report, boot_id: null }).status, 200);
+  assert.deepEqual(row().rejoin, original);
+  const repeat = send(state, 'POST', '/v0/enrollment-tickets', { node_uid: uid, restore: true });
+  assert.deepEqual(row().rejoin, original);
+  assert.equal(claim(state, repeat.data, { expected_node_uid: uid, restore: true }).status, 200);
+  assert.notEqual(row().rejoin.id, original.id);
+  assert.equal(send(state, 'POST', '/v0/nodes/' + uid + '/revoke', {}).status, 200);
+  assert.equal(row().rejoin.state, 'REVOKED');
   assert.equal(Object.keys(state.nodes).length, 1);
 });
 test('identity values must be strings, not coercible arrays or objects', () => {
@@ -242,6 +255,7 @@ test('managed same-UID reissue recovers idempotently and rotates reporting only 
   const request = { node_uid: uid, attempt_id: '44444444-4444-4444-8444-444444444444', profile: MANAGED_PROFILE,
     request_id: requestId(replacementSecret) };
   const second = issueManaged(state, request);
+  assert.equal(send(state, 'GET', '/v0/nodes').data.nodes[0].rejoin, undefined);
   assert.equal(second.status, 201);
   assert.equal(second.data.ticket.node_uid, uid);
   assert.equal(Object.keys(state.nodes).length, 1);
@@ -249,6 +263,7 @@ test('managed same-UID reissue recovers idempotently and rotates reporting only 
   assert.equal(send(state, 'POST', '/v0/enrollment-tickets', { node_uid: uid }).data.error, 'ENROLLMENT_PROFILE_CONFLICT');
   assert.equal(heartbeat(state, uid, previous).status, 200);
   assert.equal(claimManaged(state, second.data, { expected_node_uid: uid }, managedPin, replacementSecret).status, 200);
+  assert.equal(send(state, 'GET', '/v0/nodes').data.nodes[0].rejoin.state, 'WAIT_FOR_CURRENT_BOOT');
   assert.equal(heartbeat(state, uid, previous).status, 401);
 });
 

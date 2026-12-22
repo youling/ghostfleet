@@ -223,3 +223,7 @@ set -- "$PYTHON3" -I "$installer_file" install --origin "$origin" --ticket "$tic
 [ "$replace" -eq 0 ] || set -- "$@" --replace
 [ -z "$restore_node" ] || set -- "$@" --restore-node "$restore_node"
 "$@"
+if [ -n "$restore_node" ]; then
+  printf '%s\n' 'GF_REJOIN_PENDING CHECK_ORIGINAL_ACCESS' \
+    '原 UID 已恢复，远程权限由控制端独立核验。Remote access requires independent verification.'
+fi

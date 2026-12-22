@@ -362,7 +362,9 @@ process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.ar
 
     def test_generated_curl_command_runs_both_pinned_stages(self):
         command, path = self.generated_command()
-        self.good(self.run_shell(command))
+        result = self.run_shell(command)
+        self.good(result)
+        self.assertIn('GF_REJOIN_PENDING CHECK_ORIGINAL_ACCESS', result.stdout)
         self.assertEqual(self.server.requests, [(path, 'GhostFleet-Bootstrap/1'), (INSTALLER_PATH, 'GhostFleet-Bootstrap/1')])
         self.assertIn('--restore-node', self.installer_calls()[0]['args'])
         self.assertNotIn('short_code', command)

@@ -12,6 +12,55 @@
 | 原节点承担 K3s 角色 | 读原集群身份、Node、Lease 和服务角色。额外核实 Server 的投票、追平及多数 | 见下方分流。不能把主机上线、进程活动或 Agent Ready 计为恢复一票 |
 | 恢复业务 | 检查独立调用者、命名空间、存储和落点，再做受限预演和运行验收 | 缺部署入口走平台接入。不要因缺少工作负载身份就退回主机管理员 |
 
+## 按原登记恢复入口 / Reconcile original access
+
+所有节点共用同一规则。原 UID 是索引。设备同名、地址相同、上报成功均不能
+代替提供方身份和主机密钥核验。仅有普通入口的主机不会自动获得管理权限。
+
+1. 控制端保存重装前的完整入口清单。用原 UID 完成恢复或重新配对。
+   只有成功兑换才创建新的 `rejoin.id`。重新出票不使旧回执失效，成功换代后旧回执失效。
+   `join.sh --restore-node` 返回零只表示上报器安装成功。看到
+   `GF_REJOIN_PENDING` 或面板提示时继续在控制端验收。不要重领短码。
+2. 从已认证的 `GET /v0/nodes` 读当前代次。等待 `CHECK_ORIGINAL_ACCESS`。
+   独立确认物理设备、本次启动、完整设备身份和原隧道。新主机指纹只能来自
+   独立可信渠道。旧设备离线且原域名对应另一设备时，先核实提供方绑定。
+3. 运行下面的只读预检，或由私有控制端在原授权内调用同一模块。
+   `APPROVED_PIN_UPDATE_REQUIRED` 后列出待更新的入口。
+   `LIVE_PROBES_REQUIRED` 表示仍需逐路取证。两者退出码均为 3。
+   新版上线前的历史重装没有代次，禁止用旧心跳合成代次。
+
+```sh
+python3 -I -B scripts/verify_rejoin.py --access private-plan.json < private-snapshot.json
+```
+
+The trusted controller supplies JSON documents in its own private environment.
+Never send them to the node. The CLI prints status codes and lane names only.
+
+| Document | Required fields |
+|---|---|
+| Plan | `node_uid`, independently verified `boot_id`, `rejoin_id`, timezone-aware `approved_at` and `expires_at`, `providers`, `original`, `approved_pins`, `actors` |
+| Snapshot | `node_uid`, authenticated `directory` response, independently read `providers` and `bindings` |
+| Providers | Verified Tailscale stable device ID under `tailscale` and, when selected, the original tunnel ID under `cloudflare`. Require the tunnel for direct tunnel routes. |
+| Lane maps | Same keys in original, bindings, approved pins and actors. Include `ordinary` and every registered `job`, `session`, `privileged` and `owner_ssh` lane. Each binding has username, transport_mode, ssh_host_key_algorithm and ssh_host_key_sha256. Pins and actor references are strings keyed by lane. |
+
+The Python entry point `reconcile_access` accepts authenticated directory,
+provider, binding and probe callbacks. The caller validates the private plan,
+its authority and revocation, and returns provider IDs only for verified live
+endpoints. An optional private writer must atomically compare the entire old
+map, authorization, device IDs, boot and claim against current records. It
+can only replace approved pins. Read back before proceeding. On lost replies
+stop if the new map cannot be confirmed. Never replay the install on timeout.
+Rollback uses the original retained map after independent identity verification.
+
+The probe adapter must obtain fresh, authenticated receipts for the same
+node, actor, lane, binding, boot and claim. It must use read-only operations.
+Linux administrator lanes additionally require effective UID 0. A helper
+probe proves only that helper. Operator login, a missing helper installation,
+role changes, and workload access are separate steps. The presence service
+has no binding writer or administrator credentials. See
+[synthetic fixtures](../test/test_managed_access_rejoin.py) for the complete
+adapter contract. These checks do not require Kubernetes.
+
 ## 检查当前启动 / Check the current boot
 
 控制端使用可信私有计划和现有只读 Kubernetes 上下文。对应字段取自原资产记录、

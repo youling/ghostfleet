@@ -1,4 +1,6 @@
-"""Read-only Linux Fleet / Kubernetes rejoin check. No identities or tokens in output."""
+"""Fleet access and Kubernetes rejoin checks. The CLI is read-only."""
+import base64
+import copy
 import datetime as dt
 import json
 import re
@@ -47,14 +49,9 @@ def metadata(obj, kind, name):
     return meta
 
 
-def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
-    """Use a fresh publicNode listing and live GETs. Never authorizes a mutation."""
-    uid, cluster, name = plan['node_uid'], plan['cluster_uid'], plan['node_name']
-    boot, role, context = plan['boot_id'], plan['role'], plan['context']
-    require(uid.startswith('node-') and identifier(uid[5:]) and identifier(cluster)
-            and identifier(boot) and role in ('server', 'agent')
-            and re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?', name)
-            and isinstance(context, str) and context.strip(), 'BAD_PLAN')
+def current_boot(plan, listing, clock):
+    uid, boot = plan['node_uid'], plan['boot_id']
+    require(uid.startswith('node-') and identifier(uid[5:]) and identifier(boot), 'BAD_PLAN')
     require(listing['ok'] is True, 'PRESENCE_READ_UNCONFIRMED')
     received = timestamp(listing['received_at'])
     require(0 <= clock()-received <= 180, 'STALE_DIRECTORY')
@@ -67,6 +64,113 @@ def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
     report = row['report']
     require(report['protocol'] == 'ghostfleet-heartbeat/v1' and report['boot_id'] == boot,
             'FLEET_BOOT_MISMATCH')
+    return row, seen
+
+
+def check_rejoin(plan, listing, clock):
+    row, _ = current_boot(plan, listing, clock)
+    require(identifier(plan['rejoin_id']) and row.get('rejoin') == {
+        'id': plan['rejoin_id'], 'state': 'CHECK_ORIGINAL_ACCESS'}, 'WRONG_REJOIN')
+    require(timestamp(row['registered_at']) <= timestamp(plan['approved_at']) <= clock()
+            < timestamp(plan['expires_at']), 'APPROVAL_NOT_CURRENT')
+
+
+def desired_bindings(plan, actual):
+    """Inputs are private controller records, never facts supplied by a reporter."""
+    original = plan['original']
+    require(isinstance(original, dict) and 'ordinary' in original and
+            original.keys() == actual.keys() == plan['approved_pins'].keys()
+            == plan['actors'].keys() and all(isinstance(a, str) and a.strip() for a in plan['actors'].values())
+            and original.keys() <= {'ordinary', 'privileged', 'owner_ssh', 'job', 'session'},
+            'ACCESS_SET_CHANGED')
+    desired, endpoints = {}, {}
+    for lane, before in original.items():
+        require(set(before) == {'username', 'transport_mode', 'ssh_host_key_algorithm',
+                                'ssh_host_key_sha256'} and
+                all(isinstance(v, str) and v.strip() for v in before.values()), 'BAD_BINDING')
+        pin = plan['approved_pins'][lane]
+        require(isinstance(pin, str) and re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', pin)
+                and base64.b64encode(base64.b64decode(pin[7:] + '=')).decode() == pin[7:] + '=',
+                'INVALID_APPROVED_PIN')
+        algorithm = before['ssh_host_key_algorithm']
+        require(endpoints.setdefault(algorithm, pin) == pin, 'HOST_IDENTITY_CONFLICT')
+        desired[lane] = dict(before, ssh_host_key_sha256=pin)
+    require(actual == original or actual == desired, 'BINDINGS_CHANGED_OR_PARTIAL')
+    return desired
+
+
+def check_providers(plan, actual):
+    expected = plan['providers']
+    require(isinstance(expected, dict) and 'tailscale' in expected and
+            expected.keys() <= {'tailscale', 'cloudflare'} and
+            all(isinstance(v, str) and v.strip() for v in expected.values())
+            and actual == expected, 'PROVIDER_IDENTITY_UNCONFIRMED')
+    if any(b['transport_mode'] == 'direct_tunnel' for b in plan['original'].values()):
+        require('cloudflare' in expected, 'TUNNEL_IDENTITY_REQUIRED')
+
+
+def reconcile_access(plan, directory, providers, bindings, probe, *, compare_and_set=None, clock=time.time):
+    """Only a trusted controller can supply an atomic writer and independent probes.
+
+    The writer must check the live authorization, epoch, boot and entire old map
+    together. No second write on a lost reply. The CLI never supplies a writer.
+    """
+    plan = copy.deepcopy(plan)
+    uid = plan['node_uid']
+    def guard():
+        check_rejoin(plan, directory(), clock)
+        check_providers(plan, providers(uid))
+
+    guard()
+    actual = bindings(uid)
+    expected = desired_bindings(plan, actual)
+    if expected != actual:
+        require(compare_and_set is not None, 'APPROVED_PIN_UPDATE_REQUIRED')
+        guard()
+        try:
+            compare_and_set(copy.deepcopy(plan), copy.deepcopy(actual), copy.deepcopy(expected))
+        except OSError:
+            pass  # A timeout may follow a commit. Only independent readback can tell.
+    guard()
+    require(bindings(uid) == expected, 'BINDING_READBACK_UNCONFIRMED')
+    for lane, target in expected.items():
+        guard()
+        started = clock()
+        proof = probe(uid, lane)
+        require(proof.get('ok') is True and proof.get('node_uid') == uid
+                and proof.get('actor_ref') == plan['actors'][lane]
+                and proof.get('lane') == lane and proof.get('boot_id') == plan['boot_id']
+                and proof.get('rejoin_id') == plan['rejoin_id']
+                and proof.get('binding') == target
+                and started <= timestamp(proof['observed_at']) <= clock(), 'ACCESS_UNVERIFIED')
+        if lane in ('owner_ssh', 'privileged'):
+            require(proof.get('effective_uid') == '0', 'ADMIN_UNVERIFIED')
+    guard()
+    require(bindings(uid) == expected, 'BINDINGS_CHANGED_DURING_PROBE')
+    return 'REGISTERED_ACCESS_VERIFIED'
+
+
+def access_preflight(plan, snapshot, clock=time.time):
+    """Read-only CLI mode. No offline file can establish live execution."""
+    check_rejoin(plan, snapshot['directory'], clock)
+    require(snapshot['node_uid'] == plan['node_uid'], 'WRONG_BINDING_NODE')
+    check_providers(plan, snapshot['providers'])
+    actual = snapshot['bindings']
+    expected = desired_bindings(plan, actual)
+    if expected != actual:
+        return 'APPROVED_PIN_UPDATE_REQUIRED ' + ','.join(
+            sorted(k for k in expected if expected[k] != actual[k]))
+    return 'LIVE_PROBES_REQUIRED'
+
+
+def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
+    """Use a fresh publicNode listing and live GETs. Never authorizes a mutation."""
+    cluster, name = plan['cluster_uid'], plan['node_name']
+    boot, role, context = plan['boot_id'], plan['role'], plan['context']
+    require(identifier(cluster) and role in ('server', 'agent')
+            and re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?', name)
+            and isinstance(context, str) and context.strip(), 'BAD_PLAN')
+    _, seen = current_boot(plan, listing, clock)
 
     def fetch(path, kind, obj_name):
         obj = read(context, path)
@@ -122,13 +226,17 @@ def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
 
 def main():
     try:
-        if len(sys.argv) != 2:
+        access = len(sys.argv) == 3 and sys.argv[1] == '--access'
+        if not access and len(sys.argv) != 2:
             raise Gap('EXPECTED_PRIVATE_PLAN_AND_LIST_ON_STDIN')
-        with open(sys.argv[1], 'rb') as stream:
+        with open(sys.argv[-1], 'rb') as stream:
             raw = stream.read(16385)
         require(len(raw) <= 16384, 'BAD_PLAN')
         listing = sys.stdin.buffer.read(2**22 + 1)
         require(len(listing) <= 2**22, 'LIST_TOO_LARGE')
+        if access:
+            print('GF_REJOIN_PENDING', access_preflight(json.loads(raw), json.loads(listing)))
+            return 3
         state = verify(json.loads(raw), json.loads(listing))
     except Gap as error:
         print('GF_REJOIN_UNVERIFIED', str(error))

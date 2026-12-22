@@ -147,6 +147,7 @@ class EnrollmentTest(unittest.TestCase):
             self.assertEqual(wizard.main(), 3)
         checked.assert_called_once_with(self.node)
         self.assertIn('GF_ENROLL_PARTIAL', transcript.getvalue())
+        self.assertIn('CHECK_ORIGINAL_ACCESS', transcript.getvalue())
         self.assertIn('REMOTE_PROOF_REQUIRED', transcript.getvalue())
         self.assertNotIn('GF_ENROLL_UNCHANGED', transcript.getvalue())
         self.assertNotIn('REPORTER_STARTED', transcript.getvalue())

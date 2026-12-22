@@ -6,6 +6,7 @@ const copy = {
     enterCode:'在目标机输入短码', enterHelp:'执行上方短命令，域名会自动带入。按提示只输入完整短码（含连字符）。输入时字符可见。请勿把短码写入命令。',
     configure:'配置身份和组件', progress:'纳管进度', invalidSelection:'配置无效，请检查身份和组件。',
     identity:{linux:'Linux 下位机',cloud:'Linux 下位机',server:'Linux 下位机',compute:'Linux 下位机'}, reported:'已收到首报',
+    rejoin:{WAIT_FOR_CURRENT_BOOT:'原 UID 已恢复 · 等待本次启动', CHECK_ORIGINAL_ACCESS:'原 UID 已恢复 · 远程权限需独立核验'},
     changed:'引导版本已变更，未签发短码。请重新连接面板，复制新命令并在目标机发起全新配对。已有节点请从原节点行重发。',
     expired:'该配对请求已失效，未签发短码。请在目标机重新发起配对。',
     credential:'这里只接受 GhostFleet Operator / Read 访问令牌，不是 Cloudflare 或 SSH 凭据。令牌仅留在页面内存。',
@@ -32,6 +33,7 @@ const copy = {
     enterCode:'Enter the code on the target', enterHelp:'Run the short command above. The domain is supplied automatically. Enter only the full code, including the hyphen, when prompted. Characters are visible as you type. Keep the code out of the command.',
     configure:'Configure identity and components', progress:'Enrollment progress', invalidSelection:'Check the selected identity and components.',
     identity:{linux:'Linux managed node',cloud:'Linux managed node',server:'Linux managed node',compute:'Linux managed node'}, reported:'First report received',
+    rejoin:{WAIT_FOR_CURRENT_BOOT:'Original UID restored · awaiting current boot', CHECK_ORIGINAL_ACCESS:'Original UID restored · verify remote access separately'},
     changed:'Bootstrap changed. No code issued. Reconnect, copy the new command and start a fresh pairing on the target. For existing nodes, reissue from the original row.',
     expired:'Request no longer available. No code issued. Restart pairing on the target.',
     credential:'Use a GhostFleet Operator / Read token, not a Cloudflare or SSH credential. It stays only in page memory.',
@@ -483,6 +485,11 @@ function render() {
       const status = reportedSinceClaim(n) ? t('reported') : t('managedState')[n.enrollment.ticket_state] ?? '—';
       profile.textContent = identity + ' · ' + status;
       label.append(profile);
+    }
+    if (n.rejoin && n.rejoin.state !== 'REVOKED') {
+      const note = document.createElement('small');
+      note.textContent = t('rejoin')[n.rejoin.state] ?? '—';
+      label.append(note);
     }
     const state = cell(''), badge = document.createElement('span'); badge.className = 'status status-' + String(n.presence).toLowerCase(); badge.textContent = t('status')[n.presence] ?? t('status').UNKNOWN; state.append(badge);
     const version = cell(n.report?.reporter_version ?? t('versionUnknown'));
