@@ -125,3 +125,5 @@ live cluster to clear stale registration. Keep workload admission separate.
 Consult the upstream manuals for the installed versions, specifically
 Kubernetes *Leases*, K3s *Backup and Restore*, and etcd *Runtime
 reconfiguration*.
+
+[受管组件复核 / Verify selected managed components](MANAGED_RELEASE.md)
