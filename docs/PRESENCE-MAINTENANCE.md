@@ -66,6 +66,45 @@ before expiry (maximum lifetime 24 hours), even for unchanged bytes. Without
 a current index there is no automatic promotion. Use independent HTTPS
 readback of the two stable metadata paths and the content-addressed payload.
 
+### Same-version renewal / 同版续签
+
+Run `scripts/release_presence.py` on the release owner's isolated Linux signer.
+Use the approved, immutable source checkout, version, canonical LF program hash,
+uppercase primary OpenPGP fingerprint and independent binary public keyring hash.
+Pin these values in the release owner's settings. Never derive them from the
+download service or a moving branch. The existing signer must be able to sign
+without prompting. Do not copy private material to CI, Workers or nodes.
+
+```bash
+set -eu
+common=(--version "$APPROVED_VERSION" --sha256 "$APPROVED_SHA256"
+        --source scripts/heartbeat.py --signer "$PRIMARY_FINGERPRINT"
+        --keyring "$PUBLIC_RING" --keyring-sha256 "$APPROVED_RING_SHA256"
+        --directory "$NEW_STAGING_DIRECTORY")
+python3 -IB scripts/release_presence.py renew "${common[@]}"
+```
+
+On success, pass only the new pair and public verification inputs to the
+existing builder above. Set `GHOSTFLEET_PRESENCE_INDEX` to the new directory's
+`stable.txt`. Use the normal release deployment. Run the following independently
+from the same pinned checkout and public inputs, with a copy of the expected pair.
+
+```bash
+python3 -IB scripts/release_presence.py readback "${common[@]}" --origin "$NODE_ORIGIN"
+```
+
+Schedule the renewal, existing build, publication and readback together in
+the approved release pipeline, for example every 12 hours. The CLI alone does
+not schedule or deploy. Use a new directory per run. Stop on nonzero exit and
+alert the custodian before expiry. Readback compares the exact pair, signer,
+time window and payload. A fresh signature for the wrong release, or an older
+still-valid index, fails. Check node timers and subsequent heartbeats separately.
+
+在独立签名环境固定版本、LF 文件摘要、主公钥指纹和独立公钥环摘要。每次使用新目录，
+可按 12 小时一次安排同版续签、原构建发布与独立读回。有效期 24 小时。任一步失败应
+在到期前通知保管人。工具本身不排程、不部署、不向节点下发信任根。仅将签名双件和
+公开验签材料交给构建方。读回会拒绝仍有效但非本轮的旧索引。继续核对节点定时器和新心跳。
+
 ## Failure handling
 
 The updater only fetches from the configured HTTPS origin. Redirects,

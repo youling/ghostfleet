@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -201,8 +202,22 @@ class PresenceUpdates(unittest.TestCase):
         def doc(start,end):
             return f'ghostfleet-presence/v1 stable {hb.VERSION} {DIGEST} {start} {end}\n'.encode()
         raw=doc(now-60,now+60)
-        if shutil.which('node') and shutil.which('gpgv') and (SCRIPT.parents[1]/'console/enrollment.js').exists():
-            self.check_release_build(raw,run('--detach-sign','--output','-',data=raw))
+        if (shutil.which('node') and Path('/usr/bin/gpgv').exists()
+                and Path('/usr/bin/gpg').exists() and (SCRIPT.parents[1]/'console/enrollment.js').exists()):
+            signer = next(line.split(':')[9] for line in run('--with-colons','--list-keys').decode().splitlines()
+                          if line.startswith('fpr:'))
+            stage = self.root/'renewal'
+            process = subprocess.run([sys.executable,'-IB',str(SCRIPT.with_name('release_presence.py')),
+                'renew','--source',str(SCRIPT),'--version',hb.VERSION,'--sha256',DIGEST,
+                '--directory',str(stage),'--keyring',str(self.key),'--signer',signer,
+                '--keyring-sha256',hashlib.sha256(self.key.read_bytes()).hexdigest()],
+                env=dict(os.environ,GNUPGHOME=str(self.root)),capture_output=True,timeout=30)
+            self.assertEqual(process.returncode,0,process.stdout + process.stderr)
+            self.assertEqual(json.loads(process.stdout)['status'],'SIGNED_NOT_PUBLISHED')
+            pair = [(stage/name).read_bytes() for name in ('stable.txt','stable.txt.sig')]
+            self.check_release_build(*pair)
+            with patch.object(hb,'release_bytes',side_effect=pair):
+                self.assertEqual(hb.verified_release(ORIGIN,hb.release_keyring()),(hb.VERSION,DIGEST))
         for record, tamper, error in [(raw,False,None),(raw,True,'SIGNATURE_INVALID'),
                 (doc(now-300,now-100),False,'EXPIRED'),(doc(now,now+90000),False,'EXPIRED')]:
             sig=run('--detach-sign','--output','-',data=record)
