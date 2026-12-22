@@ -226,14 +226,30 @@ def verify(plan, listing, read=get_resource, clock=time.time, wait=time.sleep):
 
 def main():
     try:
+        runtime = len(sys.argv) == 3 and sys.argv[1] == '--runtime'
         access = len(sys.argv) == 3 and sys.argv[1] == '--access'
-        if not access and len(sys.argv) != 2:
+        if not (access or runtime) and len(sys.argv) != 2:
             raise Gap('EXPECTED_PRIVATE_PLAN_AND_LIST_ON_STDIN')
         with open(sys.argv[-1], 'rb') as stream:
             raw = stream.read(16385)
         require(len(raw) <= 16384, 'BAD_PLAN')
         listing = sys.stdin.buffer.read(2**22 + 1)
         require(len(listing) <= 2**22, 'LIST_TOO_LARGE')
+        if runtime:
+            import managed_release
+            controller, evidence = json.loads(raw), json.loads(listing)
+            plan, boot = controller['plan'], controller['boot_id']
+            identity = {'node_uid': plan['node_uid'], 'boot_id': boot}
+            row, _ = current_boot(identity, evidence['directory'], time.time)
+            require(plan['rejoin_id'] == (row.get('rejoin') or {}).get('id'),
+                    'WRONG_REJOIN')
+            if row.get('rejoin'):
+                require(row['rejoin']['state'] == 'CHECK_ORIGINAL_ACCESS'
+                        and identifier(plan['rejoin_id']), 'WRONG_REJOIN')
+            result = managed_release.assess(plan, evidence['receipt'], boot_id=boot,
+                policy_digest=evidence['policy_digest'], probes=evidence['probes'])
+            print('GF_RUNTIME', json.dumps(result, sort_keys=True))
+            return 3 if result['pending'] else 0
         if access:
             print('GF_REJOIN_PENDING', access_preflight(json.loads(raw), json.loads(listing)))
             return 3
