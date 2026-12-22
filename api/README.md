@@ -10,9 +10,13 @@ For a fresh node, call `issueEnrollmentTicket({mode:'panel_first', label, select
 
 ### 重复运行 / Re-running the entry
 
-已注册主机再次运行固定入口时，客户端只读检查本机登记来源、安装文件摘要、已启用且运行的定时器，以及最近 180 秒内一次成功的上报服务退出。符合时输出 `GF_ENROLL_UNCHANGED` 并返回 0，不输码、不重新领取、不升级、不重启。域名不符、残缺、升级中或近期上报无法确认时返回非零，核对原节点后按原身份恢复。面板的最新接收时间和组件需另行核对。
+面板首次登记与复跑完成本地阶段后输出 `GF_ENROLL_PARTIAL`，退出码 3 表示等待控制端验收。旧版按心跳直接返回 0 的语义已取消。自动化收到 3 应转入原节点核验，禁止据此重发短码或循环重试。退出码 1 表示入口失败。普通账号可在本机运行已核验的 `python3 -I scripts/enroll-managed.py --inspect`，只观察固定服务，不读取注册文件。未选组件缺席不算缺陷，Agent 节点不要求 Server 服务。
 
-On a repeat run, a matching local origin, intact install manifest and files, enabled active timer and successful one-shot exit within 180 seconds produce `GF_ENROLL_UNCHANGED` and exit 0. No prompt, claim, upgrade or restart occurs. A mismatch, partial install, pending upgrade or unconfirmed report returns nonzero. Reconcile the original identity before recovery. Verify server receipt and component state separately.
+复跑先核登记来源、文件摘要、心跳定时器及近 180 秒成功退出。原身份不重新领取。仅在发现更新定时器缺失且已独立配置发行公钥时，按[签名维护流程](../docs/PRESENCE-MAINTENANCE.md)检查同源固定引导包、同 UID、版本及签名索引。匹配后可升级旧上报器和补装更新定时器。已暂停、残留、版本冲突或缺乏信任均保留现场。用原控制端按本轮选择独立核对组件、实际远端权限和更新结果。此脚本不能授权 SSH 或变更提供方配置。
+
+Panel-first installation and repeat runs return 3 with `GF_ENROLL_PARTIAL` after the host stage. Continue independent verification for the original UID. Do not retry a claim. Exit 1 signals an entry error. The former heartbeat-only success code no longer confirms enrollment. Use `--inspect` for fixed, unprivileged unit observations. Ignore unselected optional units.
+
+A repeat requires the original origin, intact manifest, active enabled heartbeat timer and a successful report within 180 seconds. Only a missing updater with separately provisioned release trust can trigger repair. The pinned host bundle must match the signed live release. Preserve paused timers, partial installs and conflicting state for review. Verify the selected capabilities and effective administrator identity through the controller separately.
 
 ## 节点选择与回执 / Selection and status
 

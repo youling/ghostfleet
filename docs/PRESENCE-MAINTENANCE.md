@@ -1,5 +1,16 @@
 # GhostFleet presence maintenance • Linux
 
+## Release downloads / 发行下载
+
+From 1.1.7 the updater identifies itself as GhostFleet-Reporter/1 on all three
+downloads. It sends no heartbeat credentials. UPDATE_{INDEX,SIGNATURE,ARTIFACT}_HTTP_{403,404}
+identifies the failed GET. Check delivery policy for 403 and published paths for 404.
+Neither status permits installing an unsigned file. Keep the previous version in place.
+
+从 1.1.7 起，索引、分离签名和程序下载均使用心跳相同的应用标识，不发送心跳凭据。
+错误码区分下载阶段。403 先核访问策略，404 复核已发布的路径和版本。两者均保留原版本，
+不得跳过签名。旧版如无法获取更新，沿原身份使用经独立核验的固定摘要升级流程。
+
 ## Provisioning and recovery
 
 For a reinstalled host, use the [rejoin checks](REINSTALL.md) to reconcile the
@@ -20,7 +31,10 @@ recovery channel. Windows needs a separate native rollout.
 1. Provision a reviewed, dedicated **public** binary OpenPGP release keyring
    at `/etc/ghostfleet/presence-release.gpg` through trusted host provisioning.
    The file must belong to root and must not allow group or other writes.
-   Install the distribution's `gpgv`. Never fetch the verification key from
+   Use the distribution's `gpgv`. Starting with 1.1.8, hosts without gpgv
+   can use the Debian 13 `/usr/bin/sqv` verifier with the same keyring and
+   detached signature. Verification failure never triggers a second verifier.
+   The release builder still uses gpgv. Never fetch the verification key from
    a heartbeat response or the release server.
 2. Initial managed install, restore, repair and manual pinned upgrade attempt
    local timer setup. `GF_UPDATE_PENDING` requires follow-up. On an older node,
@@ -52,6 +66,45 @@ before expiry (maximum lifetime 24 hours), even for unchanged bytes. Without
 a current index there is no automatic promotion. Use independent HTTPS
 readback of the two stable metadata paths and the content-addressed payload.
 
+### Same-version renewal / 同版续签
+
+Run `scripts/release_presence.py` on the release owner's isolated Linux signer.
+Use the approved, immutable source checkout, version, canonical LF program hash,
+uppercase primary OpenPGP fingerprint and independent binary public keyring hash.
+Pin these values in the release owner's settings. Never derive them from the
+download service or a moving branch. The existing signer must be able to sign
+without prompting. Do not copy private material to CI, Workers or nodes.
+
+```bash
+set -eu
+common=(--version "$APPROVED_VERSION" --sha256 "$APPROVED_SHA256"
+        --source scripts/heartbeat.py --signer "$PRIMARY_FINGERPRINT"
+        --keyring "$PUBLIC_RING" --keyring-sha256 "$APPROVED_RING_SHA256"
+        --directory "$NEW_STAGING_DIRECTORY")
+python3 -IB scripts/release_presence.py renew "${common[@]}"
+```
+
+On success, pass only the new pair and public verification inputs to the
+existing builder above. Set `GHOSTFLEET_PRESENCE_INDEX` to the new directory's
+`stable.txt`. Use the normal release deployment. Run the following independently
+from the same pinned checkout and public inputs, with a copy of the expected pair.
+
+```bash
+python3 -IB scripts/release_presence.py readback "${common[@]}" --origin "$NODE_ORIGIN"
+```
+
+Schedule the renewal, existing build, publication and readback together in
+the approved release pipeline, for example every 12 hours. The CLI alone does
+not schedule or deploy. Use a new directory per run. Stop on nonzero exit and
+alert the custodian before expiry. Readback compares the exact pair, signer,
+time window and payload. A fresh signature for the wrong release, or an older
+still-valid index, fails. Check node timers and subsequent heartbeats separately.
+
+在独立签名环境固定版本、LF 文件摘要、主公钥指纹和独立公钥环摘要。每次使用新目录，
+可按 12 小时一次安排同版续签、原构建发布与独立读回。有效期 24 小时。任一步失败应
+在到期前通知保管人。工具本身不排程、不部署、不向节点下发信任根。仅将签名双件和
+公开验签材料交给构建方。读回会拒绝仍有效但非本轮的旧索引。继续核对节点定时器和新心跳。
+
 ## Failure handling
 
 The updater only fetches from the configured HTTPS origin. Redirects,
@@ -77,6 +130,8 @@ signer requires independent local trust maintenance.
 ## 中文要点
 
 完整纳管要分别验收管理员通道、节点身份和更新状态。心跳成功仅证明上报成功。
+1.1.8 起，节点优先使用系统 gpgv，未安装时可使用 Debian 13 自带的 sqv。
+两者均只读独立预置的发行公钥和分离签名。验签失败不会更换工具重试，构建端仍需 gpgv。
 新机、恢复和旧机首次升级需由受信安装流程预置专用发行公钥。已具备更新器的
 节点会在开机后及联网恢复后的下一轮检查签名版本，失联期间不缓存管理命令。
 旧机从未安装更新器时，必须先按原身份和固定摘要引导一次。升级失败先恢复原文件，

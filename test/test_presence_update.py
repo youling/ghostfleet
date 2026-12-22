@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -52,6 +53,32 @@ class PresenceUpdates(unittest.TestCase):
         result = context.start()
         self.addCleanup(context.stop)
         return result
+
+    def test_release_gets_identify_reporter_without_credentials(self):
+        with patch.object(hb.urllib.request.OpenerDirector, 'open') as fetch:
+            response = fetch.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'ok'
+            for name in ('stable.txt', 'stable.txt.sig', DIGEST + '.py'):
+                response.geturl.return_value = ORIGIN + '/bootstrap/' + name
+                self.assertEqual(hb.release_bytes(ORIGIN, name, 10), b'ok')
+                req = fetch.call_args.args[0]
+                self.assertEqual(req.full_url, response.geturl.return_value)
+                self.assertEqual(req.get_method(), 'GET')
+                self.assertEqual(req.header_items(), [('User-agent', 'GhostFleet-Reporter/1')])
+                self.assertIsNone(req.data)
+
+    def test_release_error_identifies_step_without_response_text(self):
+        for name, part in [('stable.txt', 'INDEX'), ('stable.txt.sig', 'SIGNATURE'), (DIGEST + '.py', 'ARTIFACT')]:
+            for code in (403, 404, 503):
+                error = hb.urllib.error.HTTPError(ORIGIN, code, 'private reason', {}, None)
+                expected = (f'UPDATE_{part}_HTTP_{code}' if code != 503
+                            else 'UPDATE_UNAVAILABLE_RETRY_NEXT_INTERVAL')
+                with patch.object(hb.urllib.request.OpenerDirector, 'open', side_effect=error) as fetch:
+                    with self.assertRaisesRegex(hb.ClientError, '^' + expected + '$'):
+                        hb.release_bytes(ORIGIN, name, 10)
+                    fetch.assert_called_once()
+                self.assertTrue(error.closed)
 
     def test_missing_trust_cannot_activate_timer(self):
         with self.assertRaisesRegex(hb.ClientError, 'TRUST_NOT_PROVISIONED'):
@@ -143,6 +170,28 @@ class PresenceUpdates(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('gpg') and Path('/usr/bin/gpgv').exists(), 'requires GnuPG')
     def test_real_detached_signature_and_freshness(self):
+        self.signed_cases()
+
+    @unittest.skipUnless(shutil.which('gpg') and Path('/usr/bin/sqv').exists(), 'requires sqv and gpg')
+    def test_real_sqv_signature_and_freshness(self):
+        with patch.object(hb, 'release_verifier', return_value='/usr/bin/sqv'):
+            self.signed_cases()
+
+    def test_verifier_selection_and_no_retry_on_rejection(self):
+        with patch.object(Path, 'is_file', autospec=True, side_effect=lambda p: p.name=='sqv'), \
+                patch.object(hb.os, 'access', return_value=True):
+            self.assertEqual(hb.release_verifier(), '/usr/bin/sqv')
+        with patch.object(Path, 'is_file', return_value=False), self.assertRaisesRegex(hb.ClientError, 'VERIFIER_MISSING'):
+            hb.release_verifier()
+        with patch.object(hb, 'release_verifier', return_value='/usr/bin/gpgv'), \
+                patch.object(hb, 'release_bytes', side_effect=[b'index',b'proof']), \
+                patch.object(hb.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as verify:
+            with self.assertRaisesRegex(hb.ClientError, 'SIGNATURE_INVALID'):
+                hb.verified_release(ORIGIN,self.key)
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.args[0][0], '/usr/bin/gpgv')
+
+    def signed_cases(self):
         gpg = ['gpg','--homedir',str(self.root),'--batch','--pinentry-mode','loopback','--passphrase','']
         def run(*args, data=None):
             return subprocess.run(gpg+list(args), check=True, capture_output=True, input=data).stdout
@@ -153,8 +202,22 @@ class PresenceUpdates(unittest.TestCase):
         def doc(start,end):
             return f'ghostfleet-presence/v1 stable {hb.VERSION} {DIGEST} {start} {end}\n'.encode()
         raw=doc(now-60,now+60)
-        if shutil.which('node') and (SCRIPT.parents[1]/'console/enrollment.js').exists():
-            self.check_release_build(raw,run('--detach-sign','--output','-',data=raw))
+        if (shutil.which('node') and Path('/usr/bin/gpgv').exists()
+                and Path('/usr/bin/gpg').exists() and (SCRIPT.parents[1]/'console/enrollment.js').exists()):
+            signer = next(line.split(':')[9] for line in run('--with-colons','--list-keys').decode().splitlines()
+                          if line.startswith('fpr:'))
+            stage = self.root/'renewal'
+            process = subprocess.run([sys.executable,'-IB',str(SCRIPT.with_name('release_presence.py')),
+                'renew','--source',str(SCRIPT),'--version',hb.VERSION,'--sha256',DIGEST,
+                '--directory',str(stage),'--keyring',str(self.key),'--signer',signer,
+                '--keyring-sha256',hashlib.sha256(self.key.read_bytes()).hexdigest()],
+                env=dict(os.environ,GNUPGHOME=str(self.root)),capture_output=True,timeout=30)
+            self.assertEqual(process.returncode,0,process.stdout + process.stderr)
+            self.assertEqual(json.loads(process.stdout)['status'],'SIGNED_NOT_PUBLISHED')
+            pair = [(stage/name).read_bytes() for name in ('stable.txt','stable.txt.sig')]
+            self.check_release_build(*pair)
+            with patch.object(hb,'release_bytes',side_effect=pair):
+                self.assertEqual(hb.verified_release(ORIGIN,hb.release_keyring()),(hb.VERSION,DIGEST))
         for record, tamper, error in [(raw,False,None),(raw,True,'SIGNATURE_INVALID'),
                 (doc(now-300,now-100),False,'EXPIRED'),(doc(now,now+90000),False,'EXPIRED')]:
             sig=run('--detach-sign','--output','-',data=record)
