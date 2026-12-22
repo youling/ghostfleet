@@ -18,6 +18,13 @@ spec.loader.exec_module(release)
 
 
 class Publication(unittest.TestCase):
+    def test_reject_non_origin_before_fetch(self):
+        with patch.object(release, "download", side_effect=AssertionError("unexpected download")):
+            for value in ("http://node.example.invalid", "https://node.example.invalid/path",
+                          "https://node.example.invalid?query", "https://node.example.invalid:0"):
+                with self.assertRaisesRegex(release.ReleaseError, "INVALID_ORIGIN"):
+                    release.readback(SimpleNamespace(origin=value))
+
     def test_get_errors_identify_the_exact_download(self):
         for name, part in [("stable.txt", "INDEX"), ("stable.txt.sig", "SIGNATURE"), ("a.py", "ARTIFACT")]:
             error = urllib.error.HTTPError("https://node.example.invalid", 404, "private", {}, None)

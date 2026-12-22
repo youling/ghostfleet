@@ -8,6 +8,8 @@ import re
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 MAX_AGE = 86400
@@ -112,7 +114,14 @@ def download(origin, name, limit):
 
 
 def readback(args):
-    require(re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", args.origin), "INVALID_ORIGIN")
+    try:
+        origin = urllib.parse.urlsplit(args.origin)
+        require(origin.scheme == "https" and origin.hostname and origin.geturl() == args.origin
+                and not (origin.path or origin.query or origin.fragment)
+                and re.fullmatch(r"[a-z0-9.-]+(?::[0-9]{1,5})?", origin.netloc)
+                and origin.port != 0, "INVALID_ORIGIN")
+    except ValueError:
+        raise ReleaseError("INVALID_ORIGIN") from None
     program = checked_source(args.source, args.version, args.sha256)
     raw = download(args.origin, "stable.txt", 512)
     sig = download(args.origin, "stable.txt.sig", 8192)
