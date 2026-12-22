@@ -59,7 +59,15 @@ export function presence(node, now = Date.now()) {
 }
 export function publicNode(node, now) {
   const p = node.reporting;
+  // A server-created correlation ID for this particular claim. It is never
+  // an SSH key, an access grant or a statement that a previous grant survived.
+  const recovery = p?.rejoin_id ? { rejoin: {
+    id: p.rejoin_id,
+    state: p.revoked_at ? 'REVOKED' : presence(node, now) === 'ONLINE' && p.last_report?.boot_id
+      ? 'CHECK_ORIGINAL_ACCESS' : 'WAIT_FOR_CURRENT_BOOT',
+  } } : {};
   return { node_uid: node.node_uid, label: node.label ?? node.node_id ?? node.node_uid,
+    ...recovery,
     lifecycle: node.lifecycle ?? 'PROVISIONAL', presence: presence(node, now),
     registered_at: p?.registered_at ?? null, revoked_at: p?.revoked_at ?? null,
     last_seen_at: p?.last_seen_at ?? null, report: p?.last_report ?? null };
@@ -352,6 +360,9 @@ export function dispatch(input, state, now = Date.now()) {
         node.reporting = { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null };
       } else if (node.managed_enrollment) reject('ENROLLMENT_PROFILE_CONFLICT', 409);
       if (t.restore) node.reporting = { last_seen_at: null, last_report: null, revoked_at: null };
+      if (t.restore || (managedClaim && t.attempt_node_uid === t.node_uid)) {
+        node.reporting.rejoin_id = randomUUID();
+      }
       const token = 'gf_hb_' + randomBytes(32).toString('base64url');
       node.reporting.digest = digest(token); node.reporting.registered_at = iso(now);
       t.state = 'CONSUMED'; t.code_digest = null;

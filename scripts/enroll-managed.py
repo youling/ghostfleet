@@ -252,6 +252,7 @@ def local_inventory():
 def pending_report():
     print('GF_ENROLL_PARTIAL ' + json.dumps(dict(
         local=local_inventory(), admin='REMOTE_PROOF_REQUIRED',
+        access='CHECK_ORIGINAL_ACCESS',
         components='CONTROLLER_READBACK_REQUIRED'), sort_keys=True))
     print('上报器状态不代表远程管理已验收。请沿原节点补齐所选能力，不要重领短码。')
     print('Remote acceptance pending. Reconcile the original node without a new code.')
