@@ -54,6 +54,15 @@ class Fake:
 
 
 class Bundle(unittest.TestCase):
+    def test_component_version_without_identity_or_network(self):
+        raw = build.package('1.0.2')
+        files = archive.decode(raw, sha256(raw).hexdigest())
+        for name in ('VERSION', 'app.py', 'reporter.py'):
+            (self.root / name).write_bytes(files[name])
+        output = subprocess.check_output([sys.executable, '-IB', str(self.root / 'app.py'), 'version'],
+                                         env={}, timeout=10, text=True)
+        self.assertEqual(output.strip(), '{"bundle": "1.0.2", "reporter": "1.1.8"}')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

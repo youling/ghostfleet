@@ -70,6 +70,10 @@ When gpgv is absent, hosts can instead use Debian sqv with detached signature su
 
 ### 受限网络中的签名投递 / Signed delivery without a new listener
 
+从 1.0.2 起，运行 `/usr/bin/python3 -IB /opt/ghostfleet/current/app.py version` 可在不读身份文件、不联网的情况下区分整包版本和上报器版本。仍用守护程序的 status 验证当前摘要。
+
+From 1.0.2, the command above reports both bundle and reporter versions without reading credentials or contacting the network. Use guardian status to verify the active digest separately.
+
 默认走 HTTPS。只有本机管理员在节点策略中显式加入正整数 `inbox_uid` 才改用本地投递，删除该字段即恢复 HTTPS。两种模式共享签名来源、频道、有效期和防降级检查。切换传输不改变心跳或身份。不要将该字段加到签名机策略中。
 
 在可信系统目录下预建 root 持有的 `/var/lib/ghostfleet-linux-inbox`，禁止组和其他人写入目录。仅让投递用户持有三个预建的 0600 普通文件。依次原位写入 `package.zip`、`public-canary.txt.sig`、`public-canary.txt`，后两项按实际类型和频道命名。逐项核对摘要。不可投递密钥或策略。投递端不运行安装命令。半写、过期、签名或摘要错误保留现役版本，下个周期再查，不自动改走网络。未启用该接口的旧守护须先按独立升级流程迁移。

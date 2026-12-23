@@ -9,6 +9,11 @@ import reporter
 
 
 def main(action):
+    if action == 'version':
+        import json
+        print(json.dumps(dict(bundle=(HERE / 'VERSION').read_text(encoding='ascii').strip(),
+                              reporter=reporter.VERSION), sort_keys=True))
+        return
     if action == 'probe':
         reporter.probe()
         return
