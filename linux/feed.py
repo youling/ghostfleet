@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 
 from archive import MAX_BYTES, SUPERVISOR, decode, require, version_tuple
-from guard import checked
+from guard import checked, write
 
 POLICY = Path('/etc/ghostfleet/linux-update.json')
 RING = POLICY.with_name('linux-release.gpg')
@@ -39,6 +39,7 @@ def policy(raw):
 
 
 def trust():
+    require(os.path.lexists(POLICY) and os.path.lexists(RING), 'UPDATE_TRUST_PENDING')
     checked(POLICY.parent, directory=True)
     checked(POLICY)
     checked(RING)
@@ -46,6 +47,43 @@ def trust():
     key = RING.read_bytes()
     require(0 < len(key) <= 65536 and sha256(key).hexdigest() == data['keyring_sha256'], 'KEYRING_DRIFT')
     return data, key
+
+
+def tick(guard):
+    result = 'UPDATE_UNCONFIRMED'
+    try:
+        result = poll(guard)
+        return result
+    except ValueError as exc:
+        if re.fullmatch('[A-Z_]{1,64}', str(exc)):
+            result = str(exc)
+        raise
+    finally:
+        write(guard.root / 'last-check.json', json.dumps(dict(
+            checked_at=int(time.time()), result=result), sort_keys=True).encode())
+
+
+def status(guard, timer):
+    pin = guard.active()
+    version, site = guard.inspect(pin) if pin else (None, None)
+    record = guard.root / 'last-check.json'
+    last = None
+    if os.path.lexists(record):
+        checked(record)
+        item = json.loads(record.read_bytes())
+        require(type(item['checked_at']) is int and re.fullmatch('[A-Z_]{1,64}', item['result']),
+                'INVALID_CHECK_RECORD')
+        last = dict(checked_at=item['checked_at'], result=item['result'])
+    try:
+        config, _ = trust()
+        channel = config['channel']
+    except (OSError, ValueError):
+        channel = 'UNVERIFIED'
+    return dict(version='.'.join(map(str, version)) if version else None,
+                sha256=pin, flavor=('site' if site else 'public') if version else None,
+                timer=timer['ActiveState'], startup=timer['UnitFileState'],
+                recovery_required=os.path.lexists(guard.journal), pending=os.path.lexists(guard.pending),
+                channel=channel, last_check=last)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

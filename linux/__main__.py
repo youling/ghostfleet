@@ -1,5 +1,6 @@
 """Run only AFTER independent verification of the complete archive."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -85,11 +86,15 @@ def main(action, *args):
         return install(guard, Path(sys.argv[0]), args[0])
     if action == 'enroll' and len(args) == 3:
         return install(guard, Path(sys.argv[0]), args[0], args[1:])
-    require(not args and action in ('run', 'recover', 'poll') and Path(sys.argv[0]) == ROOT / 'guardian.zip',
+    require(not args and action in ('run', 'recover', 'poll', 'status') and Path(sys.argv[0]) == ROOT / 'guardian.zip',
             'INVALID_INVOCATION')
+    if action == 'status':
+        with guard.exclusive():
+            print(json.dumps(feed.status(guard, state(SCHEDULE)), sort_keys=True))
+        return
     with guard.exclusive(), maintenance():
         if action == 'poll':
-            print('GF_AUTOUPDATE', feed.poll(guard))
+            print('GF_AUTOUPDATE', feed.tick(guard))
             return
         print('GF_UPGRADE', guard.run() if action == 'run' else guard.recover())
 

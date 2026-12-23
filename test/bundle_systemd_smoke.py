@@ -172,6 +172,7 @@ def periodic(old):
     system.ctl('start', schedule)
     wait_for(lambda: system.state(poll)['ActiveState'] == 'failed')
     assert (root / 'current').resolve().name == old
+    assert json.loads((root / 'last-check.json').read_bytes())['result'] == 'UPDATE_HTTP_ERROR'
     # No start or install call. Restore the missing feed and let the next tick retry.
     stage.rename(assets)
     wait_for(lambda: (root / 'current').resolve().name == pin and not (root / 'switch.json').exists()
@@ -182,6 +183,9 @@ def periodic(old):
              and system.state(poll)['ActiveState'] == 'inactive')
     assert system.state(poll)['Result'] == 'success'
     assert system.state(unit.name)['ExecMainExitTimestampMonotonic'] == started
+    record = json.loads(subprocess.check_output(['/usr/bin/python3', '-I', '-B', str(root / 'guardian.zip'), 'status']))
+    assert record['sha256'] == pin and record['version'] == '1.0.3' and record['channel'] == 'canary'
+    assert record['last_check']['result'] == 'UNCHANGED' and record['timer'] == 'active'
     assert system.CONFIG.read_bytes() == identity
     print('REAL_TIMER_OK TLS SIGNED_FEED MISSING RETRY SWITCH UNCHANGED IDENTITY')
 

@@ -1,0 +1,98 @@
+"""Signed release policy, failure handling and exact artifact readback."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import urllib.error
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'linux'))
+try:
+    import archive
+    import build
+    import feed
+    import publish
+finally:
+    sys.path.pop(0)
+
+
+class Feed(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.data = dict(origin='https://updates.example.invalid', channel='canary', signer='A'*40,
+                         keyring_sha256=sha256(b'ring').hexdigest())
+
+    def test_strict_local_policy(self):
+        self.assertEqual(feed.policy(json.dumps(self.data).encode()), self.data)
+        for field, value in [('origin', 'http://updates.example.invalid'), ('origin', self.data['origin']+'/'),
+                             ('channel', 'latest'), ('signer', ''), ('keyring_sha256', None), ('other', '')]:
+            with self.assertRaises(ValueError):
+                feed.policy(json.dumps({**self.data, field:value}).encode())
+        with self.assertRaisesRegex(ValueError, 'DUPLICATE'):
+            feed.policy(b'{"channel":"stable","channel":"canary"}')
+
+    def test_download_failure_does_not_redirect_or_leak(self):
+        with self.assertRaisesRegex(ValueError, 'UPDATE_REDIRECT_REFUSED'):
+            feed.NoRedirect().redirect_request()
+        with patch.object(feed.urllib.request.OpenerDirector, 'open', side_effect=OSError('private')) as get:
+            with self.assertRaisesRegex(ValueError, '^UPDATE_UNAVAILABLE$'):
+                feed.download(self.data['origin'], 'public-canary.txt', 512)
+            self.assertEqual(get.call_args.args[0].header_items(), [('User-agent', 'GhostFleet-Reporter/1')])
+
+    def test_trust_requires_local_approval(self):
+        with patch.object(feed, 'POLICY', self.root/'policy'), patch.object(feed, 'RING', self.root/'ring'):
+            with self.assertRaisesRegex(ValueError, 'UPDATE_TRUST_PENDING'):
+                feed.trust()
+
+    @unittest.skipUnless(all(Path('/usr/bin', tool).exists() for tool in ('gpg', 'gpgv', 'gpgconf')),
+                         'requires native GPG')
+    def test_signer_release_boundary(self):
+        home = self.root/'home'
+        home.mkdir(mode=0o700)
+        env = dict(PATH='/usr/bin:/bin', GNUPGHOME=str(home), LC_ALL='C')
+        self.addCleanup(subprocess.run, ['/usr/bin/gpgconf', '--kill', 'gpg-agent'], env=env, capture_output=True)
+        def gpg(*args, data=b''):
+            return subprocess.run(['/usr/bin/gpg', '--batch', *args], check=True, input=data,
+                                  capture_output=True, env=env, timeout=20).stdout
+        gpg('--pinentry-mode', 'loopback', '--passphrase', '', '--quick-gen-key',
+            'Fixture <release@example.invalid>', 'ed25519', 'sign', '1d')
+        signer = next(l.split(':')[9] for l in gpg('--with-colons', '--list-keys').decode().splitlines()
+                      if l.startswith('fpr:'))
+        key = gpg('--export')
+        data = dict(self.data, signer=signer, keyring_sha256=sha256(key).hexdigest())
+        payload = build.package('1.2.3', b'fixture')
+        pin = sha256(payload).hexdigest()
+        ring, policy, source = (self.root/n for n in ('ring.gpg', 'policy.json', 'source.zip'))
+        ring.write_bytes(key)
+        policy.write_bytes(json.dumps(data).encode())
+        source.write_bytes(payload)
+        out = self.root/'release'
+        args = (source, '1.2.3', pin, 'site', policy, ring, out)
+        with patch.dict(feed.os.environ, env):
+            self.assertEqual(publish.release('sign', *args)[0], 'SIGNED_NOT_PUBLISHED')
+        raw = (out/'site-canary.txt').read_bytes()
+        sig = (out/'site-canary.txt.sig').read_bytes()
+        with patch.object(feed, 'download', side_effect=lambda origin,name,limit: (out/name).read_bytes()):
+            self.assertEqual(publish.release('readback', *args)[0], 'READBACK_OK')
+            (out/(pin+'.zip')).write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'PUBLISHED_ARTIFACT_MISMATCH'):
+                publish.release('readback', *args)
+        for settings, flavor, signature in [(dict(data, signer='A'*40), 'site', sig),
+                                             (dict(data, channel='stable'), 'site', sig),
+                                             (dict(data, origin='https://other.example.invalid'), 'site', sig),
+                                             (data, 'public', sig), (data, 'site', b'invalid')]:
+            with self.assertRaises(ValueError):
+                feed.verify(settings, key, raw, signature, flavor)
+        with patch.object(time, 'time', return_value=int(raw.split()[-1])):
+            with self.assertRaisesRegex(ValueError, 'EXPIRED'):
+                feed.verify(data, key, raw, sig, 'site')
+        with self.assertRaisesRegex(ValueError, 'KEYRING_DRIFT'):
+            feed.verify(data, b'other', raw, sig, 'site')
+        with self.assertRaisesRegex(ValueError, 'ARTIFACT_MISMATCH'):
+            publish.release('sign', source, '1.2.3', pin, 'public', policy, ring, out)
