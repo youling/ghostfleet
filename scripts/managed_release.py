@@ -44,7 +44,9 @@ def validate(plan):
                 and set(v) == {'sha256', 'protocol', 'max_runtime_seconds'}
                 and re.fullmatch(r'[0-9a-f]{64}', v['sha256'])
                 and re.fullmatch(r'[a-z][a-z0-9._/-]{1,63}', v['protocol'])
-                and type(v['max_runtime_seconds']) is int and v['max_runtime_seconds'] > 0,
+                and ((type(v['max_runtime_seconds']) is int and v['max_runtime_seconds'] > 0)
+                     or (v['max_runtime_seconds'] is None and (k, v['protocol']) in
+                         {('jobs', 'fleet-job/v1'), ('sessions', 'fleet-session/v2')})),
                 'INVALID_COMPONENT')
     return fingerprint(plan)
 

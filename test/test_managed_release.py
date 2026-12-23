@@ -31,6 +31,14 @@ class ReleaseTests(unittest.TestCase):
         self.probes = {k: dict(**shared, component=k, policy_digest=self.after,
                                outcome='SUCCEEDED', verified=True) for k in self.plan['components']}
 
+    def test_explicit_uncapped_ordinary_runtime_only(self):
+        value = dict(protocol='fleet-job/v1', sha256='a'*64, max_runtime_seconds=None)
+        for key, protocol in [('jobs','fleet-job/v1'), ('sessions','fleet-session/v2')]:
+            r.validate(dict(self.plan, components={key:dict(value, protocol=protocol)}))
+        for key, duration in [('other', None), ('sessions', None), ('jobs', False), ('jobs', 0)]:
+            with self.assertRaises(r.Gap):
+                r.validate(dict(self.plan, components={key:dict(value, max_runtime_seconds=duration)}))
+
     def assess(self, policy=None):
         return r.assess(self.plan, self.receipt, boot_id=self.boot, policy_digest=policy or self.after,
                         probes=self.probes, now=self.now)

@@ -1,0 +1,20 @@
+[Unit]
+Description=GhostFleet one-shot upgrade and interrupted switch recovery
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=|/opt/ghostfleet/pending.json
+ConditionPathExists=|/opt/ghostfleet/switch.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/ghostfleet/guardian.zip run
+ExecStopPost=/usr/bin/python3 -I -B /opt/ghostfleet/guardian.zip recover
+TimeoutStartSec=240
+TimeoutStopSec=150
+UMask=0077
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

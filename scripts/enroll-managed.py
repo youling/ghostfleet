@@ -217,7 +217,7 @@ def unit_properties(unit, names):
     return dict(line.split('=', 1) for line in response.stdout.splitlines() if '=' in line)
 
 
-def local_inventory():
+def local_inventory(units=None):
     """Fixed non-secret observations. No panel credentials or user-selected units."""
     groups = {
         'reporter': (TIMER.name,), 'ssh': ('sshd.service', 'ssh.service'),
@@ -225,7 +225,14 @@ def local_inventory():
         'cloudflare': ('cloudflared.service', 'cloudflared-ssh.service'),
         'k3s_agent': ('k3s-agent.service',), 'k3s_server': ('k3s.service',),
         'presence_update': ('ghostfleet-presence-update.timer',),
+        'linux_update': ('ghostfleet-linux-update.timer',),
     }
+    if units is not None:
+        for role, key in [('ssh', 'ssh'), ('tailscale', 'tailscaled'), ('cloudflare', 'cloudflared')]:
+            name = units[key]
+            if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,120}\.service', name):
+                raise EnrollmentError('INVALID_REPORTER_CONFIG')
+            groups[role] = (name,)
 
     def check(name):
         try:
@@ -249,9 +256,9 @@ def local_inventory():
     return {key: group(units) for key, units in groups.items()}
 
 
-def pending_report():
+def pending_report(units=None):
     print('GF_ENROLL_PARTIAL ' + json.dumps(dict(
-        local=local_inventory(), admin='REMOTE_PROOF_REQUIRED',
+        local=local_inventory(units) if units is not None else local_inventory(), admin='REMOTE_PROOF_REQUIRED',
         access='CHECK_ORIGINAL_ACCESS',
         components='CONTROLLER_READBACK_REQUIRED',
         runtime='VERIFY_SELECTED_RELEASE_ON_CONTROLLER'), sort_keys=True))
@@ -267,7 +274,10 @@ def reconcile_existing(domain, pin, trusted, uid):
     print('GF_REPORTER_RECENT_SUCCESS')
     print('GF_ADMIN_TASK_REQUIRED OWNER_BINDING_AND_REMOTE_PROOF_PENDING')
     try:
-        if local_inventory()['presence_update'] == 'MISSING':
+        inventory = local_inventory()
+        if inventory.get('linux_update', 'MISSING') != 'MISSING':
+            print('GF_LINUX_UPDATE_STATUS', inventory['linux_update'])
+        elif inventory['presence_update'] == 'MISSING':
             key = CONFIG.with_name('presence-release.gpg')
             if not os.path.lexists(key):
                 print('GF_UPDATE_PENDING UPDATE_TRUST_NOT_PROVISIONED')
