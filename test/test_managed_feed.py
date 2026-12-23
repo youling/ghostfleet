@@ -8,11 +8,9 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'linux'))
 try:
-    import archive
     import build
     import feed
     import publish

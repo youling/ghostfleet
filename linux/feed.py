@@ -117,8 +117,8 @@ def index(origin, channel, flavor, version, pin, start):
 
 
 def verify(data, key, raw, sig, flavor):
-    require(0 < len(raw) <= 512 and 0 < len(sig) <= 8192 and
-            sha256(key).hexdigest() == data['keyring_sha256'], 'BAD_RELEASE_METADATA')
+    require(0 < len(raw) <= 512 and 0 < len(sig) <= 8192, 'BAD_RELEASE_METADATA')
+    require(0 < len(key) <= 65536 and sha256(key).hexdigest() == data['keyring_sha256'], 'KEYRING_DRIFT')
     with tempfile.TemporaryDirectory() as work:
         ring, proof = Path(work, 'release.gpg'), Path(work, 'index.sig')
         ring.write_bytes(key)

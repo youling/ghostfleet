@@ -14,6 +14,7 @@ sys.path.insert(0, str(BASE))
 try:
     import archive
     import build
+    import feed
     import guard
     import system
 finally:
@@ -163,6 +164,44 @@ class Switch(unittest.TestCase):
         self.guard.inspect(pin)
         with self.assertRaisesRegex(ValueError, 'DOWNGRADE'):
             self.prepare()
+
+    def test_passive_reconcile_and_recovery(self):
+        old = self.install()
+        raw = build.package('1.2.0')
+        new = sha256(raw).hexdigest()
+        trusted = (dict(origin='https://updates.example.invalid'), b'test')
+        with self.guard.exclusive(), patch.object(feed, 'trust', return_value=trusted) as trust, \
+                patch.object(feed, 'fetch') as fetch, patch.object(feed, 'download', return_value=raw) as get:
+            fetch.return_value = ('1.0.0', old, 9999999999)
+            self.assertEqual(feed.tick(self.guard), 'UNCHANGED')
+            self.system.config = 'identity-v2'
+            self.assertEqual(feed.tick(self.guard), 'ACTIVATED')
+            get.assert_not_called()
+            for version in ('0.1.0', '1.0.0'):
+                fetch.return_value = (version, new, 9999999999)
+                with self.assertRaisesRegex(ValueError, 'DOWNGRADE_OR_REPACK'):
+                    feed.tick(self.guard)
+            get.assert_not_called()
+            fetch.return_value = ('1.2.0', new, 9999999999)
+            trust.side_effect = [trusted, (trusted[0], b'rotated')]
+            with self.assertRaisesRegex(ValueError, 'UPDATE_TRUST_CHANGED'):
+                feed.tick(self.guard)
+            trust.side_effect = None
+            self.system.fail = 'report'
+            with self.assertRaisesRegex(ValueError, 'ACTIVATION_FAILED_ROLLED_BACK'):
+                feed.tick(self.guard)
+            self.assertEqual(self.guard.active(), old)
+            self.assertFalse(self.guard.pending.exists())
+            self.system.fail = 'power'
+            with self.assertRaises(KeyboardInterrupt):
+                feed.tick(self.guard)
+            self.system.fail = None
+            fetch.reset_mock()
+            self.assertEqual(feed.tick(self.guard), 'ROLLED_BACK')
+            fetch.assert_not_called()
+            self.assertEqual(self.guard.active(), old)
+            self.assertEqual(feed.tick(self.guard), 'ACTIVATED')
+            self.assertEqual(self.guard.active(), new)
 
     def test_identity_drift(self):
         old = self.install()

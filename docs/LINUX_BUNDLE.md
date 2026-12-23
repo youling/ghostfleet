@@ -25,6 +25,47 @@
 4. 检查 `journalctl -u ghostfleet-upgrade.service`、`systemctl show ghostfleet-heartbeat.service` 和控制端独立读回。新包生效只证明本地切换及一次上报。TS、CF、K3s、身份、作业策略、外部可达性和真实授权仍按各自的证据核验。不会自动重启主机、切换集群票或将候选提升为正式版本。
 5. 同一包仅在上次确认的配置摘要一致且服务健康时跳过重启。变更配置后首次执行需重新验证。回退遇到启动限速只对原上报器重试一次，验证失败保留未决记录。配置或外部服务的独立变更不随代码回滚。读取当前版本的配置插件应全程持有 `upgrade.lock` 共享锁，并拒绝未决事务。
 
+## 节点被动更新 / Node-initiated updates
+
+首次成功切换后默认启用 `ghostfleet-linux-update.timer`。启动约两分钟后检查一次，以后每轮结束 15 分钟后再检查，另加最多两分钟随机延迟。更新程序只下载已签名索引和指定整包。断网、过期、签名不符保留现版，下轮重试。上报定时器和其他组件的维护不变。重复安装尊重人为暂停。升级期间不需要在线控制端。
+
+安装前通过独立可信渠道在目标主机配置根用户拥有的以下两个文件。配置只接受指定四个字段。签名者使用大写完整主指纹，公钥环摘要为小写 SHA-256。这里使用不可用的示例值。文件缺失显示 `GF_AUTOUPDATE_TRUST_PENDING`，仅有定时器不代表已收到发行。
+
+* `/etc/ghostfleet/linux-release.gpg` 二进制发行公钥环。不得在节点上放置签名私钥。
+* `/etc/ghostfleet/linux-update.json` 更新来源、灰度或稳定通道、签名者及公钥环摘要。主机身份与上报设置仍保存在 `/etc/ghostfleet/presence.json`。新版本覆盖包内默认行为，保留这些本机文件。
+
+```json
+{
+  "origin": "https://updates.example.invalid",
+  "channel": "canary",
+  "signer": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "keyring_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}
+```
+
+发行方在隔离 Linux 签名机上使用已审核的 ZIP、独立批准的版本和摘要。公开通用包选 `public`，含私有插件的实例包选 `site` 且只在相应私有发行源提供。节点按已安装类型查找。发布方须在有效期 24 小时内续签，索引严格绑定来源、类型、通道和版本。先上传不可变 ZIP，再一起发布索引和签名，独立读回。每轮签发使用新的输出目录。切到 stable 必须为 stable 重新签发。
+
+```sh
+# Release owner only. Publish the three output files under /bootstrap/linux/ between steps.
+release() {
+  python3 -B linux/publish.py "$1" --policy "$POLICY" --keyring "$RING" \
+    --source "$ZIP" --pin "$APPROVED_SHA256" --version "$VERSION" \
+    --flavor "$FLAVOR" --directory "$NEW_OUTPUT_DIR"
+}
+release sign
+# Publish through the existing release owner, then verify independently.
+release readback
+```
+
+本机查回版本、摘要、通道、调度、未决事务和最后一次检查结果。先确认最近一次有 `ACTIVATED` 或 `UNCHANGED` 且版本正确，再沿原通道独立核验心跳。需要暂停时仅停用这个更新定时器，保留恢复服务。待办或回退期间先查日志，勿删事务文件。
+
+```sh
+/usr/bin/python3 -I -B /opt/ghostfleet/guardian.zip status
+journalctl -u ghostfleet-linux-update.service -u ghostfleet-upgrade.service -n 30
+```
+
+The first verified switch schedules a check after two minutes and then every 15 minutes after completion, with up to two minutes of jitter. An operator pause survives reinstall. Provision the binary release keyring and JSON above via an independent trusted path, owned by root. Use the full uppercase primary fingerprint and lowercase SHA-256 of the keyring. Missing trust leaves updates pending. The signing key stays with the release owner. Use the commands above on isolated Linux with GPG and an approved package pin. Publish the immutable ZIP first, then the detached signature and index together, and verify the published bytes. Renew before 24 hours. Use separate signed public and private site feeds, with distinct canary and stable indexes. Hosts need gpgv. Failed checks leave the installed version in place and retry on the next interval. Check the last result and timestamp, active digest and independent heartbeat. A pending journal takes precedence over new work. Do not delete it. Keep boot recovery enabled even when pausing the update timer.
+
 ## English operations
 
 Build twice with the command above. Keep the compatibility client generated from the presence sources. The public archive contains no site profile or third-party binaries. An instance publisher may supply a pinned host application. Preserve device configuration outside the release tree. Independently authenticate the archive before running any Python entry point. CI artifacts are candidates only.
