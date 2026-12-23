@@ -38,7 +38,7 @@ def checked(path, directory=False):
     require(st.st_uid == os.geteuid() and not st.st_mode & 0o022 and
             (stat.S_ISDIR(st.st_mode) if directory else
              stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= MAX_BYTES),
-            'UNSAFE_INSTALLATION')
+            'UNSAFE_DIRECTORY' if directory else 'UNSAFE_INSTALLATION')
 
 
 def ensure(path):

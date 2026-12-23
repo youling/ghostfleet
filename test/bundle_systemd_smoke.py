@@ -17,6 +17,9 @@ import build
 import archive
 import system
 
+# Hosted tool caches can have a shared /opt parent. Keep the real guard checks
+# and use a private system directory on the disposable VM.
+system.ROOT = Path('/var/lib/gf-bundle-fixture')
 root = system.ROOT
 conf = system.CONFIG.parent
 unit = system.UNITS / system.SERVICE
@@ -35,7 +38,7 @@ namespace = {'__name__': 'fixture'}
 exec(compile(legacy_source, 'heartbeat.py', 'exec'), namespace)
 conf.mkdir(mode=0o700)
 legacy.parent.mkdir(exist_ok=True)
-legacy.write_bytes(legacy_source)
+legacy.write_bytes(b'pass\n')
 unit.write_text(namespace['SERVICE_TEXT'])
 timer.write_text(namespace['TIMER_TEXT'])
 snapshot.touch(mode=0o644)
@@ -54,6 +57,8 @@ system.ctl('enable', '--now', timer.name)
 def install(version, fail=False):
     raw = build.package(version)
     files = archive.decode(raw, sha256(raw).hexdigest())
+    for filename in ('system.py', system.UPGRADE):
+        files[filename] = files[filename].replace(b'/opt/ghostfleet', str(root).encode())
     stub = 'raise ClientError("FIXTURE_FAILURE")' if fail else (
         'return dict(node_uid=path.split("/")[3], received_at="test")')
     files['reporter.py'] += ('\n\ndef post_json(origin, path, *args):\n    ' + stub + '\n').encode()
@@ -85,4 +90,6 @@ try:
 finally:
     subprocess.run(['/usr/bin/journalctl', '-b', '--no-pager', '-n', '55',
                     '-u', system.UPGRADE, '-u', unit.name])
-    system.ctl('disable', '--now', timer.name, system.UPGRADE)
+    system.ctl('disable', '--now', timer.name)
+    if (system.UNITS / system.UPGRADE).exists():
+        system.ctl('disable', '--now', system.UPGRADE)
