@@ -68,6 +68,18 @@ The first verified switch schedules a check after two minutes and then every 15 
 
 When gpgv is absent, hosts can instead use Debian sqv with detached signature support. A verification failure never triggers another verifier.
 
+### 配置与守护程序迁移 / Configuration and guardian migration
+
+1.1.0 将上报服务的启动超时与配置修订号随程序一同下发。管理员可在受保护的 `/etc/ghostfleet/linux-profile.json` 中设置 `node_uid` 与 `units`。后者仅含 `ssh`、`tailscaled`、`cloudflared` 三个服务名。无此文件时保留原映射。重纳管与轮询都校验生效值、重启结果和新心跳。回退恢复原映射，身份和凭据不进入升级日志。远程核验待完成仍返回 3。
+
+从 1.0.x 升级须先独立核验新包签名、新旧摘要及原有服务归属。在空闲时由管理员运行以下命令，保留旧守护后再走正常安装或轮询。普通投递端不能迁移守护。
+
+```sh
+/usr/bin/python3 -IB ghostfleet-linux.zip migrate "$APPROVED_SHA256" "$OLD_GUARDIAN_SHA256"
+```
+
+Release 1.1.0 manages the reporter start timeout and revision. An optional root-owned profile at the path above binds the existing node UID to three service names. Enrollment and polling check effective settings, restart and heartbeat. Rollback restores the prior mapping. The journal excludes credentials. Remote checks can remain pending with exit 3. For a supervisor change from 1.0.x, independently verify the signature, both digests and existing unit ownership before the owner runs the command above while idle. Retain the backup and complete installation or polling. Delivery alone cannot migrate the guardian.
+
 ### 受限网络中的签名投递 / Signed delivery without a new listener
 
 从 1.0.2 起，运行 `/usr/bin/python3 -IB /opt/ghostfleet/current/app.py version` 可在不读身份文件、不联网的情况下区分整包版本和上报器版本。仍用守护程序的 status 验证当前摘要。

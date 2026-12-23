@@ -173,6 +173,12 @@ class Guard:
         if not os.path.lexists(self.journal):
             return 'IDLE'
         task = self.read(self.journal)
+        # Loss of power between durable journal creation and pending unlink.
+        if os.path.lexists(self.pending):
+            require(self.read(self.pending) == {k: task[k] for k in ('before', 'after', 'config')},
+                    'DIFFERENT_PENDING_REQUEST')
+            self.pending.unlink()
+            sync(self.root)
         self.probe.unlink(missing_ok=True)
         if 'profile' in task:
             self.system.configure(task, restoring=True)

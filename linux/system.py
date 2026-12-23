@@ -117,8 +117,10 @@ class System:
         if self.policy:
             valid_policy(self.policy)
         current = self.identity()
-        require(current in (task['config'], plan['digest']), 'CONFIG_CHANGED')
+        allowed = (task['config'], plan['digest']) if restoring else (task['config'],)
+        require(current in allowed or (restoring and current == plan.get('restored_digest')), 'CONFIG_CHANGED')
         raw = CONFIG.read_bytes()
+        require(sha256(raw).hexdigest() == current, 'CONFIG_CHANGED')
         if not restoring:
             require(units_for(json.loads(raw)) == plan['units'], 'PROFILE_CHANGED')
         updated = render(raw, plan['prior_units' if restoring else 'units'])
@@ -167,8 +169,10 @@ class System:
         config = json.loads(raw)
         units = units_for(config)
         self.before = 0
+        updated = render(raw, units)
         return dict(previous=previous, desired=self.policy, prior_units=config['units'], units=units,
-                    digest=sha256(render(raw, units)).hexdigest())
+                    digest=sha256(updated).hexdigest(),
+                    restored_digest=sha256(render(updated, config['units'])).hexdigest())
 
     def activate(self, pin, *, restoring=False):
         ensure(OVERRIDE.parent)
