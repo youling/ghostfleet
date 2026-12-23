@@ -10,7 +10,7 @@ from guard import Guard, checked, write
 from system import ROOT, System, UNITS, UPGRADE, ctl, maintenance, state
 
 
-def install(guard, path, pin):
+def install(guard, path, pin, pairing=None):
     raw = path.read_bytes()
     files = decode(raw, pin)
     unit = UNITS / UPGRADE
@@ -24,12 +24,17 @@ def install(guard, path, pin):
             previous = decode(saved, hashlib.sha256(saved).hexdigest())
             for name in ('__main__.py', 'guard.py', 'system.py', 'archive.py', unit.name):
                 require(previous[name] == files[name], 'GUARD_MIGRATION_REQUIRED')
-        else:
-            write(guardian, raw)
         if os.path.lexists(unit):
             checked(unit)
             require(unit.read_bytes() == files[unit.name], 'FOREIGN_UNIT')
-        else:
+        if pairing:
+            require(sys.stdin.isatty(), 'TRUSTED_ROOT_TERMINAL_REQUIRED')
+            report = guard.enroll(raw, pin, *pairing,
+                                  lambda: input('短码（输入可见） / Short code (visible): '))
+        guard.system.check_writer()
+        if not os.path.lexists(guardian):
+            write(guardian, raw)
+        if not os.path.lexists(unit):
             write(unit, files[unit.name], 0o644)
         ctl('daemon-reload')
         ctl('enable', UPGRADE)
@@ -44,6 +49,8 @@ def install(guard, path, pin):
                 'COMMIT_UNCONFIRMED')
         guard.inspect(pin)
         print('GF_PACKAGE_ACTIVE', pin)
+    if pairing:
+        return report()
 
 
 def main(action, *args):
@@ -52,8 +59,9 @@ def main(action, *args):
     checked(UNITS, directory=True)
     guard = Guard(ROOT, System())
     if action == 'install' and len(args) == 1:
-        install(guard, Path(sys.argv[0]), args[0])
-        return
+        return install(guard, Path(sys.argv[0]), args[0])
+    if action == 'enroll' and len(args) == 3:
+        return install(guard, Path(sys.argv[0]), args[0], args[1:])
     require(not args and action in ('run', 'recover') and Path(sys.argv[0]) == ROOT / 'guardian.zip',
             'INVALID_INVOCATION')
     with guard.exclusive(), maintenance():
@@ -61,7 +69,7 @@ def main(action, *args):
 
 
 try:
-    main(*sys.argv[1:])
+    sys.exit(main(*sys.argv[1:]))
 except ValueError as error:
     code = str(error)
     sys.exit(code if code.isascii() and code.replace('_', '').isalpha() and code.isupper()

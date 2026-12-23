@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 BASE = Path(__file__).resolve().parents[1] / 'linux'
@@ -30,6 +30,9 @@ class Fake:
 
     def identity(self):
         return self.config
+
+    def check_writer(self):
+        pass
 
     def preflight(self, candidate, old):
         if self.fail == 'config':
@@ -169,6 +172,37 @@ class Switch(unittest.TestCase):
             self.guard.run()
         self.assertEqual(self.guard.active(), old)
         self.assertEqual(self.system.activations, [old])
+
+    def test_same_version_reloads_changed_configuration(self):
+        old = self.install()
+        self.system.config = 'new-settings'
+        self.prepare()
+        self.assertEqual(self.guard.run(), 'ACTIVATED')
+        self.prepare()
+        self.assertEqual(self.guard.run(), 'UNCHANGED')
+        self.assertEqual(self.system.activations, [old, old])
+
+    def test_enroll_stages_before_prompt_and_never_reclaims(self):
+        raw = build.package('1.0.0')
+        pin = sha256(raw).hexdigest()
+        def read_code():
+            self.guard.inspect(pin)
+            self.assertIsNone(self.guard.active())
+            return 'TEST'
+        claim = Mock(side_effect=lambda domain, read, **kwargs: read())
+        client = dict(first_use=Mock(return_value={}), origin_for=Mock(return_value='https://example.org'),
+                      already_reporting=Mock(side_effect=[False, 'uid', 'uid', False]),
+                      enroll=claim, pending_report=lambda: 3, EnrollmentError=RuntimeError)
+        def pair():
+            with self.guard.exclusive(), patch.object(guard.runpy, 'run_path', return_value=client):
+                return self.guard.enroll(raw, pin, 'example.org', '0'*64, read_code)
+        self.assertEqual(pair()(), 3)
+        self.install()
+        self.assertEqual(pair()(), 3)
+        with self.assertRaisesRegex(ValueError, 'ORIGINAL_IDENTITY_REQUIRED'):
+            pair()
+        claim.assert_called_once()
+        self.assertTrue(claim.call_args.kwargs['panel_first'])
 
     def test_crash_before_confirmation(self):
         old = self.install()

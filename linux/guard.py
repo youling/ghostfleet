@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import tempfile
 
@@ -56,6 +57,7 @@ class Guard:
         self.releases = root / 'releases'
         self.pending = root / 'pending.json'
         self.journal = root / 'switch.json'
+        self.probe = root / 'last-report.json'
 
     @contextmanager
     def exclusive(self):
@@ -118,7 +120,7 @@ class Guard:
                 sync(self.releases)
         return self.inspect(pin)
 
-    def prepare(self, raw, pin):
+    def candidate(self, raw, pin):
         require(not os.path.lexists(self.journal), 'RECOVERY_REQUIRED')
         old = self.active()
         version, host = self.stage(raw, pin)
@@ -126,6 +128,30 @@ class Guard:
             previous, was_private = self.inspect(old)
             require(host == was_private, 'PACKAGE_FLAVOR_CHANGED')
             require(version > previous, 'DOWNGRADE_OR_REPACK')
+        return old
+
+    def enroll(self, raw, pin, domain, bootstrap, read_code):
+        """Caller holds upgrade.lock. No short code is read until the release is on disk."""
+        require(not os.path.lexists(self.pending), 'UPGRADE_PENDING')
+        old = self.candidate(raw, pin)
+        self.system.check_writer()
+        client = runpy.run_path(str(self.tree(pin) / 'enroll-managed.py'))
+        try:
+            trusted = client['first_use'](domain, bootstrap)
+            origin = client['origin_for'](domain)
+            uid = client['already_reporting'](origin)
+            if not uid:
+                require(old is None, 'ORIGINAL_IDENTITY_REQUIRED')
+                client['enroll'](domain, read_code, trusted=trusted, expected_pin=bootstrap,
+                                 panel_first=True)
+                require(client['already_reporting'](origin), 'CLAIM_READBACK_REQUIRED')
+            # Rechecking an enrolled node must not bootstrap a competing timer.
+            return client['pending_report']
+        except client['EnrollmentError'] as error:
+            raise ValueError(str(error)) from None
+
+    def prepare(self, raw, pin):
+        old = self.candidate(raw, pin)
         request = json.dumps(dict(before=old, after=pin, config=self.system.identity()),
                              sort_keys=True).encode()
         if os.path.lexists(self.pending):
@@ -145,6 +171,7 @@ class Guard:
         if not os.path.lexists(self.journal):
             return 'IDLE'
         task = self.read(self.journal)
+        self.probe.unlink(missing_ok=True)
         self.select(task['before'])
         self.system.restore(task['before'])
         self.journal.unlink()
@@ -158,6 +185,7 @@ class Guard:
             return 'IDLE'
         task = self.read(self.pending)
         old, pin = task['before'], task['after']
+        proof = json.dumps(dict(pin=pin, config=task['config']), sort_keys=True).encode()
         try:
             require(self.active() == old, 'CONCURRENT_CHANGE')
             self.inspect(pin)
@@ -165,8 +193,10 @@ class Guard:
                 self.inspect(old)
             require(self.system.identity() == task['config'], 'CONFIG_CHANGED')
             self.system.preflight(self.tree(pin), old)
-            if old == pin and self.system.healthy(pin):
-                return 'UNCHANGED'
+            if old == pin and os.path.lexists(self.probe):
+                checked(self.probe)
+                if self.probe.read_bytes() == proof and self.system.healthy(pin):
+                    return 'UNCHANGED'
             os.replace(self.pending, self.journal)
             sync(self.root)
         finally:
@@ -177,6 +207,7 @@ class Guard:
             require(self.active() == pin and self.system.identity() == task['config']
                     and self.system.healthy(pin), 'ACTIVATION_UNCONFIRMED')
             self.inspect(pin)
+            write(self.probe, proof)
         except Exception:
             self.recover()
             raise ValueError('ACTIVATION_FAILED_ROLLED_BACK') from None

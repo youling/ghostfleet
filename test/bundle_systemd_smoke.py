@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import os
+import pty
 from pathlib import Path
 import subprocess
 import sys
@@ -55,7 +56,7 @@ system.ctl('daemon-reload')
 system.ctl('enable', '--now', timer.name)
 
 
-def install(version, fail=False):
+def install(version, fail=False, recheck=False):
     raw = build.package(version)
     files = archive.decode(raw, sha256(raw).hexdigest())
     for filename in ('system.py', system.UPGRADE):
@@ -68,8 +69,19 @@ def install(version, fail=False):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'fixture.zip'
         path.write_bytes(data)
-        result = subprocess.run(['/usr/bin/python3', '-I', '-B', str(path), 'install', pin])
-        assert bool(result.returncode) == fail
+        cmd = ['/usr/bin/python3', '-I', '-B', str(path)]
+        if recheck:
+            master, slave = pty.openpty()
+            try:
+                result = subprocess.run(cmd + ['enroll', pin, 'node.example.invalid', 'a'*64],
+                                        stdin=slave, timeout=30)
+                assert result.returncode == 3
+            finally:
+                os.close(master)
+                os.close(slave)
+        else:
+            result = subprocess.run(cmd + ['install', pin])
+            assert bool(result.returncode) == fail
     return pin
 
 
@@ -77,7 +89,7 @@ try:
     first = install('1.0.0')
     assert (root / 'current').resolve().name == first
     started = system.state(unit.name)['ExecMainExitTimestampMonotonic']
-    assert install('1.0.0') == first
+    assert install('1.0.0', recheck=True) == first
     assert system.state(unit.name)['ExecMainExitTimestampMonotonic'] == started
     second = install('1.0.1')
     assert (root / 'current').resolve().name == second
@@ -100,7 +112,7 @@ try:
     assert system.state(unit.name)['Result'] == 'success'
     assert system.command(second) + ' report' in system.state(unit.name)['ExecStart']
     assert system.CONFIG.read_bytes() == identity
-    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH ROLLBACK IDENTITY INTERRUPTED')
+    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH ROLLBACK IDENTITY INTERRUPTED ENROLL_RECHECK')
 finally:
     subprocess.run(['/usr/bin/journalctl', '-b', '--no-pager', '-n', '55',
                     '-u', system.UPGRADE, '-u', unit.name])

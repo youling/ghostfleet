@@ -60,13 +60,16 @@ class System:
         checked(CONFIG)
         return sha256(CONFIG.read_bytes()).hexdigest()
 
-    def preflight(self, candidate, old):
+    def check_writer(self):
         # Single writer: require an explicit migration of any prior update channel.
         require(not os.path.lexists(CONFIG.with_name('presence-upgrade.json')), 'LEGACY_RECOVERY_REQUIRED')
         for suffix in ('timer', 'service'):
             unit = 'ghostfleet-presence-update.' + suffix
             require(not os.path.lexists(UNITS / unit) and state(unit)['LoadState'] == 'not-found',
                     'LEGACY_UPDATER_PRESENT')
+
+    def preflight(self, candidate, old):
+        self.check_writer()
         manifest = CONFIG.with_name('presence-install.json')
         checked(manifest)
         data = json.loads(manifest.read_bytes())
