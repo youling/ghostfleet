@@ -187,6 +187,17 @@ class EnrollmentTest(unittest.TestCase):
             self.assertEqual(wizard.main(), 3)
             self.assertIn('"presence_update": "UNKNOWN"', out.getvalue())
 
+    def test_registered_units_and_independent_update_timers(self):
+        def read(path, names):
+            if path.name in ('custom.service','ghostfleet-linux-update.timer'):
+                return dict(LoadState='loaded', ActiveState='active', UnitFileState='enabled', NeedDaemonReload='no')
+            return dict(LoadState='not-found')
+        with patch.object(wizard, 'unit_properties', side_effect=read):
+            r = wizard.local_inventory(dict(ssh='ssh.service', tailscaled='tailscaled.service',
+                                            cloudflared='custom.service'))
+            self.assertEqual((r['cloudflare'], r['presence_update'], r['linux_update']),
+                             ('ACTIVE', 'MISSING', 'ACTIVE'))
+
     def test_existing_state_requires_same_origin_intact_files_and_recent_success(self):
         cfg = {'origin':self.node, 'node_uid':'node-' + str(uuid.uuid4()),
                'reporting_token':'gf_hb_' + 'a'*43, 'units':{'ssh':'sshd.service',

@@ -198,12 +198,16 @@ try:
     assert install('1.0.0', recheck=True) == first
     assert system.state(unit.name)['ExecMainExitTimestampMonotonic'] == started
     assert system.CONFIG.read_bytes() == identity
-    config['units'] = dict(config['units'], ssh='fixture-reloaded.service')
-    guard.write(system.CONFIG, json.dumps(config).encode())
-    identity = system.CONFIG.read_bytes()
+    assert system.state(unit.name)['TimeoutStartUSec'] == '45s'
+    profile = dict(node_uid=config['node_uid'], units=dict(config['units'], ssh='fixture-reloaded.service'))
+    guard.write(system.PROFILE, json.dumps(profile).encode())
     second = install('1.0.1')
+    identity = system.CONFIG.read_bytes()
+    assert json.loads(identity) == dict(config, units=profile['units'])
     assert (root / 'current').resolve().name == second
+    guard.write(system.PROFILE, json.dumps(dict(profile, units=config['units'])).encode())
     install('1.0.2', fail=True)
+    guard.write(system.PROFILE, json.dumps(profile).encode())
     assert (root / 'current').resolve().name == second
     assert not (root / 'switch.json').exists()
     assert system.CONFIG.read_bytes() == identity
@@ -213,8 +217,9 @@ try:
     # Only the boot-enabled unit may resolve this transaction.
     previous = guard.Guard(root, system.System())
     with previous.exclusive():
+        plan = previous.system.preflight(previous.tree(first), second)
         guard.write(previous.journal, json.dumps(dict(before=second, after=first,
-                    config=previous.system.identity())).encode())
+                    config=previous.system.identity(), profile=plan)).encode())
         previous.select(first)
     system.ctl('reset-failed', system.UPGRADE)
     system.ctl('start', system.UPGRADE)

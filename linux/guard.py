@@ -164,7 +164,8 @@ class Guard:
     def read(self, path):
         checked(path)
         task = json.loads(path.read_bytes())
-        require(set(task) == {'before', 'after', 'config'}, 'INVALID_JOURNAL')
+        keys = {'before', 'after', 'config'}
+        require(set(task) == keys or (path == self.journal and set(task) == keys | {'profile'}), 'INVALID_JOURNAL')
         require(self.active() in (task['before'], task['after']), 'CONCURRENT_CHANGE')
         return task
 
@@ -173,6 +174,8 @@ class Guard:
             return 'IDLE'
         task = self.read(self.journal)
         self.probe.unlink(missing_ok=True)
+        if 'profile' in task:
+            self.system.configure(task, restoring=True)
         self.select(task['before'])
         self.system.restore(task['before'])
         self.journal.unlink()
@@ -188,21 +191,28 @@ class Guard:
             require(not os.path.lexists(self.pending), 'UPGRADE_PENDING')
         task = self.read(self.pending) if approved is None else approved
         old, pin = task['before'], task['after']
-        proof = json.dumps(dict(pin=pin, config=task['config']), sort_keys=True).encode()
         try:
             require(self.active() == old, 'CONCURRENT_CHANGE')
             self.inspect(pin)
             if old:
                 self.inspect(old)
             require(self.system.identity() == task['config'], 'CONFIG_CHANGED')
-            self.system.preflight(self.tree(pin), old)
-            if old == pin and os.path.lexists(self.probe):
+            profile = self.system.preflight(self.tree(pin), old)
+            expected = task['config']
+            if profile:
+                task['profile'] = profile
+                expected = profile['digest']
+            proof = json.dumps(dict(pin=pin, config=expected), sort_keys=True).encode()
+            if old == pin and expected == task['config'] and os.path.lexists(self.probe):
                 checked(self.probe)
                 if self.probe.read_bytes() == proof and self.system.healthy(pin):
                     return 'UNCHANGED'
             if approved is None:
-                os.replace(self.pending, self.journal)
-                sync(self.root)
+                if profile:
+                    write(self.journal, json.dumps(task).encode())
+                else:
+                    os.replace(self.pending, self.journal)
+                    sync(self.root)
             else:
                 require(time.time() < deadline, 'INDEX_EXPIRED')
                 write(self.journal, json.dumps(task).encode())
@@ -210,9 +220,11 @@ class Guard:
             if approved is None:
                 self.pending.unlink(missing_ok=True)
         try:
+            if profile:
+                self.system.configure(task)
             self.select(pin)
             self.system.activate(pin)
-            require(self.active() == pin and self.system.identity() == task['config']
+            require(self.active() == pin and self.system.identity() == expected
                     and self.system.healthy(pin), 'ACTIVATION_UNCONFIRMED')
             self.inspect(pin)
             write(self.probe, proof)

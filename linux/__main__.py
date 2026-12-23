@@ -9,7 +9,7 @@ import sys
 from archive import SUPERVISOR, decode, require
 import feed
 from guard import Guard, checked, write
-from system import ROOT, System, UNITS, UPGRADE, ctl, maintenance, state
+from system import CONFIG, ROOT, System, UNITS, UPGRADE, ctl, maintenance, state
 
 POLL = 'ghostfleet-linux-update.service'
 SCHEDULE = 'ghostfleet-linux-update.timer'
@@ -74,7 +74,7 @@ def install(guard, path, pin, pairing=None):
             feed.trust()
             print('GF_AUTOUPDATE_SCHEDULED')
     if pairing:
-        return report()
+        return report(json.loads(CONFIG.read_bytes())['units'])
 
 
 def main(action, *args):
@@ -82,6 +82,34 @@ def main(action, *args):
     checked(ROOT.parent, directory=True)
     checked(UNITS, directory=True)
     guard = Guard(ROOT, System())
+    if action == 'migrate' and len(args) == 2:
+        # Explicit owner operation on independently verified bytes. Feed polls
+        # cannot change the supervisor. The previous application remains live.
+        raw = Path(sys.argv[0]).read_bytes()
+        files = decode(raw, args[0])
+        guardian = ROOT / 'guardian.zip'
+        with guard.exclusive(), maintenance():
+            require(not any(os.path.lexists(p) for p in (guard.pending, guard.journal)), 'NOT_IDLE')
+            checked(guardian)
+            previous = decode(guardian.read_bytes(), args[1])
+            current = guard.active()
+            require(current and guard.candidate(raw, args[0]) == current and current != args[0],
+                    'MIGRATION_REQUIRES_NEW_RELEASE')
+            guard.system.preflight(guard.tree(args[0]), current)
+            for name in (UPGRADE, POLL, SCHEDULE):
+                unit = UNITS / name
+                checked(unit)
+                require(previous[name] == files[name] == unit.read_bytes()
+                        and state(name)['DropInPaths'] == '', 'UNIT_MIGRATION_REQUIRED')
+            backup = ROOT / ('guardian-' + args[1] + '.zip')
+            if not os.path.lexists(backup):
+                write(backup, guardian.read_bytes())
+            checked(backup)
+            require(backup.read_bytes() == guardian.read_bytes(), 'BACKUP_MISMATCH')
+            write(guardian, raw)
+            require(guardian.read_bytes() == raw, 'MIGRATION_UNCONFIRMED')
+            print('GF_GUARD_MIGRATED', args[0])
+        return
     if action == 'install' and len(args) == 1:
         return install(guard, Path(sys.argv[0]), args[0])
     if action == 'enroll' and len(args) == 3:

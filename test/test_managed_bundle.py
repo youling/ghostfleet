@@ -54,6 +54,26 @@ class Fake:
 
 
 class Bundle(unittest.TestCase):
+    def test_profile_is_bound_and_only_replaces_service_map(self):
+        import json
+        units = dict(ssh='old.service', tailscaled='tailscaled.service', cloudflared='tunnel.service')
+        cfg = dict(node_uid='fixture', units=units, reporting_token='preserved', origin='example.invalid')
+        raw = json.dumps(cfg).encode()
+        profile = self.root / 'profile'
+        with patch.object(system, 'PROFILE', profile), patch.object(system, 'checked'):
+            self.assertEqual(system.units_for(cfg), units)
+            for data in [dict(node_uid='foreign', units=units), dict(node_uid='fixture', units={}),
+                         dict(node_uid='fixture', units=dict(units, ssh='../ssh.service')),
+                         dict(node_uid='fixture', units=units, origin='other')]:
+                profile.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    system.units_for(cfg)
+            wanted = dict(units, ssh='ssh.service')
+            profile.write_text(json.dumps(dict(node_uid='fixture', units=wanted)))
+            result = system.render(raw, system.units_for(cfg))
+            self.assertEqual(json.loads(result), dict(cfg, units=wanted))
+            self.assertEqual(system.render(result, wanted), result)
+
     def test_component_version_without_identity_or_network(self):
         raw = build.package('1.0.2')
         files = archive.decode(raw, sha256(raw).hexdigest())
