@@ -46,6 +46,8 @@ class Fake:
     def healthy(self, pin):
         return self.live == pin and self.fail != 'report'
 
+    restore = activate
+
 
 class Bundle(unittest.TestCase):
     def setUp(self):
@@ -101,6 +103,29 @@ class Bundle(unittest.TestCase):
                                          (timer, 'UnitFileState', 'disabled'), (service, 'ExecMainStatus', '1')]:
                 with patch.dict(target, {field: value}):
                     self.assertFalse(adapter.healthy(pin))
+
+    def test_rate_limit_retry_only_on_recovery(self):
+        error = subprocess.CalledProcessError(1, 'restart')
+        adapter = system.System()
+        with patch.object(system, 'ensure'), patch.object(system, 'write'), \
+                patch.object(system, 'ctl') as ctl, patch.object(system, 'state') as state, \
+                patch.object(adapter, 'healthy', return_value=True):
+            state.return_value = dict(Result='start-limit-hit')
+            ctl.side_effect = [None, error]
+            with self.assertRaises(subprocess.CalledProcessError):
+                adapter.activate('a'*64)
+            self.assertEqual(ctl.call_count, 2)
+            ctl.reset_mock()
+            ctl.side_effect = [None, error, None, None]
+            adapter.restore('b'*64)
+            self.assertEqual([call.args[0] for call in ctl.call_args_list],
+                             ['daemon-reload', 'restart', 'reset-failed', 'start'])
+            ctl.reset_mock()
+            state.return_value = dict(Result='exit-code')
+            ctl.side_effect = [None, error]
+            with self.assertRaises(subprocess.CalledProcessError):
+                adapter.restore('b'*64)
+            self.assertEqual(ctl.call_count, 2)
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'native flock, symlink and directory fsync')
@@ -177,6 +202,18 @@ class Switch(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.guard.run()
         self.assertIsNone(self.guard.active())
+
+    def test_failed_restore_remains_pending(self):
+        old = self.install()
+        self.prepare('1.1.0')
+        self.system.fail = 'report'
+        with patch.object(self.system, 'restore', side_effect=ValueError('RESTORE_UNCONFIRMED')):
+            with self.assertRaisesRegex(ValueError, 'RESTORE_UNCONFIRMED'):
+                self.guard.run()
+        self.assertTrue(self.guard.journal.exists())
+        self.assertEqual(self.guard.run(), 'ROLLED_BACK')
+        self.assertEqual(self.guard.active(), old)
+        self.assertFalse(self.guard.journal.exists())
 
     def test_release_integrity(self):
         pin = self.install()

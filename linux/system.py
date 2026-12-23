@@ -91,7 +91,7 @@ class System:
         require(reply.stdout.strip() == 'GF_CONFIG_OK ' + candidate.name, 'BAD_CONFIG')
         self.before = 0
 
-    def activate(self, pin):
+    def activate(self, pin, *, restoring=False):
         ensure(OVERRIDE.parent)
         if pin:
             write(OVERRIDE, override(pin), 0o644)
@@ -100,15 +100,30 @@ class System:
             sync(OVERRIDE.parent)
         ctl('daemon-reload')
         self.before = time.monotonic()
-        ctl('restart', SERVICE)
+        try:
+            ctl('restart', SERVICE)
+        except subprocess.CalledProcessError:
+            # A quick switch, failed probe and rollback can consume the burst
+            # budget. Permit exactly one recovery start for the original unit.
+            if not restoring or state(SERVICE)['Result'] != 'start-limit-hit':
+                raise
+            ctl('reset-failed', SERVICE)
+            ctl('start', SERVICE)
+
+    def restore(self, pin):
+        self.activate(pin, restoring=True)
+        require(self.healthy(pin), 'RESTORE_UNCONFIRMED')
 
     def healthy(self, pin):
         service, timer = state(SERVICE), state(TIMER)
         ended = int(service['ExecMainExitTimestampMonotonic']) / 1_000_000
-        return (service['NeedDaemonReload'] == timer['NeedDaemonReload'] == 'no'
-                and service['DropInPaths'] == str(OVERRIDE)
-                and OVERRIDE.read_bytes() == override(pin)
-                and command(pin) + ' report' in service['ExecStart']
+        if pin is None:
+            selected = service['DropInPaths'] == '' and not os.path.lexists(OVERRIDE)
+        else:
+            selected = (service['DropInPaths'] == str(OVERRIDE)
+                        and OVERRIDE.read_bytes() == override(pin)
+                        and command(pin) + ' report' in service['ExecStart'])
+        return (selected and service['NeedDaemonReload'] == timer['NeedDaemonReload'] == 'no'
                 and timer['ActiveState'] == 'active' and timer['UnitFileState'] == 'enabled'
                 and service['Result'] == 'success' and service['ExecMainStatus'] == '0'
                 and ended > self.before and 0 <= time.monotonic() - ended < 180)

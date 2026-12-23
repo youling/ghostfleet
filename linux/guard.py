@@ -146,7 +146,7 @@ class Guard:
             return 'IDLE'
         task = self.read(self.journal)
         self.select(task['before'])
-        self.system.activate(task['before'])
+        self.system.restore(task['before'])
         self.journal.unlink()
         sync(self.root)
         return 'ROLLED_BACK'
@@ -180,7 +180,6 @@ class Guard:
         except Exception:
             self.recover()
             raise ValueError('ACTIVATION_FAILED_ROLLED_BACK') from None
-        write(self.root / 'committed.json', json.dumps(task).encode())
         self.journal.unlink()
         sync(self.root)
         return 'ACTIVATED'
