@@ -1,0 +1,193 @@
+"""Isolated directory tests. No host services or real enrollment."""
+from hashlib import sha256
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+BASE = Path(__file__).resolve().parents[1] / 'linux'
+sys.path.insert(0, str(BASE))
+try:
+    import archive
+    import build
+    import guard
+    import system
+finally:
+    sys.path.pop(0)
+
+
+class Fake:
+    config = 'identity-v1'
+    fail = None
+    live = None
+
+    def __init__(self):
+        self.activations = []
+
+    def identity(self):
+        return self.config
+
+    def preflight(self, candidate, old):
+        if self.fail == 'config':
+            raise ValueError('BAD_CONFIG')
+
+    def activate(self, pin):
+        self.activations.append(pin)
+        self.live = pin
+        if self.fail == 'power':
+            raise KeyboardInterrupt()
+        if self.fail == 'config-race':
+            self.config = 'changed'
+
+    def healthy(self, pin):
+        return self.live == pin and self.fail != 'report'
+
+
+class Bundle(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.system = Fake()
+        self.guard = guard.Guard(self.root, self.system)
+
+    def test_legacy_pin_and_package(self):
+        raw = build.package('1.0.0')
+        self.assertEqual(build.assemble()[0], build.source(build.SCRIPTS / 'heartbeat.py'))
+        self.assertEqual(build.package('1.0.0'), raw)
+        files = archive.decode(raw, sha256(raw).hexdigest())
+        self.assertNotIn('host.pyz', files)
+        self.assertNotIn(b'def install(', files['reporter.py'])
+        self.assertNotIn(b'def upgrade(', files['reporter.py'])
+        self.assertNotIn(b'def check_update(', files['reporter.py'])
+        with self.assertRaises(ValueError):
+            archive.decode(raw, '0' * 64)
+        buf = io.BytesIO(raw)
+        with zipfile.ZipFile(buf, 'a') as z:
+            z.writestr('../escape', 'data')
+        with self.assertRaises(ValueError):
+            archive.decode(buf.getvalue(), sha256(buf.getvalue()).hexdigest())
+        for v in ('01.2.3', 'v1', 'latest', '0.9.1-dev'):
+            with self.assertRaises(ValueError):
+                build.package(v)
+
+    def test_reporter_in_isolation(self):
+        program = self.root / 'reporter.py'
+        program.write_bytes(build.assemble()[1])
+        result = subprocess.run([sys.executable, '-I', '-B', '-c',
+            'import runpy,sys; m=runpy.run_path(sys.argv[1]); print(m["VERSION"],m["report"].__name__)',
+            str(program)], capture_output=True, text=True, check=True)
+        self.assertTrue(result.stdout.strip().endswith(' report'))
+
+    def test_systemd_effective_state(self):
+        pin = '2' * 64
+        override = self.root / 'unit.conf'
+        override.write_bytes(system.override(pin))
+        service = dict(NeedDaemonReload='no', DropInPaths=str(override),
+                       ExecStart=system.command(pin) + ' report', ExecMainExitTimestampMonotonic='5000000',
+                       Result='success', ExecMainStatus='0')
+        timer = dict(NeedDaemonReload='no', ActiveState='active', UnitFileState='enabled')
+        adapter = system.System()
+        adapter.before = 4
+        with patch.object(system, 'OVERRIDE', override), patch.object(system.time, 'monotonic', return_value=6), \
+                patch.object(system, 'state', side_effect=lambda name: timer if name == system.TIMER else service):
+            self.assertTrue(adapter.healthy(pin))
+            for target, field, value in [(service, 'NeedDaemonReload', 'yes'), (service, 'ExecStart', 'old'),
+                                         (service, 'ExecMainExitTimestampMonotonic', '3000000'),
+                                         (timer, 'UnitFileState', 'disabled'), (service, 'ExecMainStatus', '1')]:
+                with patch.dict(target, {field: value}):
+                    self.assertFalse(adapter.healthy(pin))
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'native flock, symlink and directory fsync')
+class Switch(unittest.TestCase):
+    setUp = Bundle.setUp
+
+    def prepare(self, version='1.0.0', host=None):
+        raw = build.package(version, host)
+        pin = sha256(raw).hexdigest()
+        with self.guard.exclusive():
+            self.guard.prepare(raw, pin)
+        return pin
+
+    def install(self):
+        pin = self.prepare()
+        self.assertEqual(self.guard.run(), 'ACTIVATED')
+        self.assertEqual(self.guard.active(), pin)
+        return pin
+
+    def test_repeat_and_real_drift(self):
+        pin = self.install()
+        self.prepare()
+        self.assertEqual(self.guard.run(), 'UNCHANGED')
+        self.assertEqual(self.system.activations, [pin])
+        self.system.live = 'stale'
+        self.prepare()
+        self.assertEqual(self.guard.run(), 'ACTIVATED')
+        self.assertEqual(self.system.activations, [pin, pin])
+        next_pin = self.prepare('1.1.0')
+        self.guard.run()
+        self.assertEqual(self.guard.active(), next_pin)
+        self.guard.inspect(pin)
+        with self.assertRaisesRegex(ValueError, 'DOWNGRADE'):
+            self.prepare()
+
+    def test_identity_drift(self):
+        old = self.install()
+        self.prepare('1.1.0')
+        self.system.config = 'other'
+        with self.assertRaisesRegex(ValueError, 'CONFIG_CHANGED'):
+            self.guard.run()
+        self.assertEqual(self.guard.active(), old)
+        self.assertEqual(self.system.activations, [old])
+
+    def test_crash_before_confirmation(self):
+        old = self.install()
+        new = self.prepare('1.1.0')
+        self.system.fail = 'power'
+        with self.assertRaises(KeyboardInterrupt):
+            self.guard.run()
+        self.assertEqual(self.guard.active(), new)
+        rebooted = guard.Guard(self.root, Fake())
+        with rebooted.exclusive():
+            self.assertEqual(rebooted.run(), 'ROLLED_BACK')
+            self.assertEqual(rebooted.active(), old)
+            self.assertEqual(rebooted.run(), 'IDLE')
+
+    def test_failure_preserves_original(self):
+        old = self.install()
+        for failure in ('config', 'report', 'config-race'):
+            self.prepare('1.1.0')
+            self.system.fail = failure
+            with self.assertRaises(ValueError):
+                self.guard.run()
+            self.assertEqual(self.guard.active(), old)
+            self.assertEqual(self.system.live, old)
+            self.assertFalse(self.guard.journal.exists())
+
+    def test_first_failure_and_lock(self):
+        with self.guard.exclusive(), self.assertRaises(BlockingIOError):
+            self.prepare()
+        self.prepare()
+        self.system.fail = 'report'
+        with self.assertRaises(ValueError):
+            self.guard.run()
+        self.assertIsNone(self.guard.active())
+
+    def test_release_integrity(self):
+        pin = self.install()
+        with self.assertRaisesRegex(ValueError, 'PACKAGE_FLAVOR'):
+            self.prepare('1.1.0', b'test')
+        new = self.prepare('1.1.0')
+        with self.assertRaisesRegex(ValueError, 'DIFFERENT_PENDING'):
+            self.prepare('1.2.0')
+        file = self.guard.tree(new) / 'app.py'
+        file.unlink()
+        file.symlink_to(self.guard.tree(pin) / 'app.py')
+        with self.assertRaisesRegex(ValueError, 'UNSAFE'):
+            self.guard.run()
+        self.assertEqual(self.guard.active(), pin)
