@@ -41,6 +41,9 @@ def plan(pool, grant, observation, now):
         return result("epoch_mismatch")
     if observation.get("resourceVersion") != meta["resourceVersion"]:
         raise ValueError("Stale pool observation")
+    # A transient health failure must not hide a non-recoverable over-limit pool.
+    if current > grant["limit"]:
+        return result("capacity_drift")
     if not positive(now) or observation.get("clock_ok") is not True:
         return result("clock_unverified")
     for key in ("health_until", "credential_until"):
@@ -50,8 +53,6 @@ def plan(pool, grant, observation, now):
     for key in ("binding_ok", "credential_ok", "api_ready", "controller_ready", "listener_ready"):
         if observation.get(key) is not True:
             return result(key + "_failed")
-    if current > grant["limit"]:
-        return result("capacity_drift")
     if current:
         return result("healthy", current)
     if observation.get("cause") not in ("approved_start", "health_fault"):

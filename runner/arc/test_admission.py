@@ -56,6 +56,18 @@ class Admission(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.decide(**changes)
 
+    def test_over_limit_dominates_transient_failures(self):
+        self.pool["spec"]["maxRunners"] = 3
+        for failure in (dict(listener_ready=False), dict(api_ready=False),
+                        dict(controller_ready=False), dict(health_until=100),
+                        dict(health_until=99, listener_ready=False)):
+            with self.subTest(failure=failure):
+                decision = self.decide(**failure)
+                self.assertEqual(decision["reason"], "capacity_drift")
+                self.assertEqual(decision["patch"][-1]["value"], 0)
+        self.grant["intent"] = "maintenance"
+        self.assertEqual(self.decide(listener_ready=False)["reason"], "operator_hold")
+
     def test_boundaries(self):
         self.pool["spec"]["maxRunners"] = 1
         self.assertEqual(self.decide()["desired"], 1)
