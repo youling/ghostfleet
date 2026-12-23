@@ -6,6 +6,21 @@ import { prepare } from '../src/control-plane/http.js';
 import worker, { GhostFleetState } from '../src/adapters/cloudflare/worker.js';
 
 const clock = Date.parse('2026-11-01T00:00:00Z');
+test('package feed serves only pinned public artifacts on the node origin', async () => {
+  const pin = 'd'.repeat(64);
+  const config = {...env, GHOSTFLEET_LINUX_CANARY: pin, ASSETS: {fetch: async () => new Response('signed')}};
+  const root = env.GHOSTFLEET_NODE_ORIGIN + '/bootstrap/linux/';
+  for (const name of ['public-canary.txt', 'public-canary.txt.sig', pin + '.zip']) {
+    const response = await worker.fetch(new Request(root + name), config);
+    assert.equal(await response.text(), 'signed');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal((await worker.fetch(new Request(root + name), env)).status, 404);
+    assert.notEqual((await worker.fetch(new Request(env.GHOSTFLEET_PANEL_ORIGIN + '/bootstrap/linux/' + name), config)).status, 200);
+  }
+  for (const name of ['site-canary.txt', 'public-stable.txt', 'public-canary.txt?old=1', 'c'.repeat(64) + '.zip']) {
+    assert.equal((await worker.fetch(new Request(root + name), config)).status, 404);
+  }
+});
 test('stable index is restricted to the bound node origin and current build', async () => {
   const pin='b'.repeat(64);
   const config={...env,GHOSTFLEET_INSTALLER_SHA256:pin,GHOSTFLEET_SIGNED_PRESENCE:pin,

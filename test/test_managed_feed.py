@@ -1,6 +1,7 @@
 """Signed release policy, failure handling and exact artifact readback."""
 from hashlib import sha256
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'linux'))
 try:
     import build
+    import assets
     import feed
     import publish
 finally:
@@ -109,3 +111,42 @@ class Feed(unittest.TestCase):
             feed.verify(data, b'other', raw, sig, 'site')
         with self.assertRaisesRegex(ValueError, 'ARTIFACT_MISMATCH'):
             publish.release('sign', source, '1.2.3', pin, 'public', policy, ring, out)
+        payload = build.package('1.2.3')
+        pin = sha256(payload).hexdigest()
+        source.write_bytes(payload)
+        out = self.root/'public'
+        with patch.dict(feed.os.environ, env):
+            publish.release('sign', source, '1.2.3', pin, 'public', policy, ring, out)
+        (out/'unrelated').write_bytes(b'ignore')
+        args = (data['origin'], 'canary', out, policy, ring)
+        verified = assets.assets(*args, pin)
+        self.assertEqual(set(verified), {'public-canary.txt', 'public-canary.txt.sig', pin+'.zip'})
+        with self.assertRaisesRegex(ValueError, 'WRONG_PACKAGE'):
+            assets.assets(*args, 'b'*64)
+        if shutil.which('node'):
+            self.check_builder(data, out, policy, ring, pin, verified)
+
+    def check_builder(self, data, out, policy, ring, pin, verified):
+        repo = self.root/'repo'
+        base = Path(__file__).resolve().parents[1]
+        for folder in ('linux', 'scripts', 'console'):
+            shutil.copytree(base/folder, repo/folder)
+        shutil.copyfile(base/'wrangler.jsonc', repo/'wrangler.jsonc')
+        config, output = self.root/'deployment.json', self.root/'built.json'
+        config.write_text(json.dumps(dict(name='fixture',
+            durable_objects={'bindings':[dict(name='GHOSTFLEET_STATE',class_name='GhostFleetState')]},
+            vars=dict(GHOSTFLEET_NODE_ORIGIN=data['origin'], GHOSTFLEET_PANEL_ORIGIN='https://panel.example.invalid'))))
+        env = dict(feed.os.environ, GHOSTFLEET_LINUX_CANARY_DIRECTORY=str(out),
+                   GHOSTFLEET_LINUX_CANARY_POLICY=str(policy), GHOSTFLEET_LINUX_CANARY_KEYRING=str(ring),
+                   GHOSTFLEET_LINUX_CANARY_SHA256=pin)
+        cmd = ['node', str(repo/'scripts/build-presence.mjs'), '--deployment-config', str(config),
+               '--output-config', str(output)]
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deployment = json.loads(output.read_bytes())
+        self.assertEqual(deployment['vars']['GHOSTFLEET_LINUX_CANARY'], pin)
+        files = self.root/deployment['assets']['directory']/'bootstrap/linux'
+        self.assertEqual({p.name:p.read_bytes() for p in files.iterdir()}, verified)
+        (out/'public-canary.txt.sig').write_bytes(b'broken')
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=30)
+        self.assertIn(b'LINUX_FEED_NOT_VERIFIED', result.stderr)

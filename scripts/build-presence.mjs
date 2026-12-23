@@ -195,6 +195,28 @@ try {
 
 const ui = ['index.html', 'app.js', 'presence.css', 'enrollment.js', 'enrollment.css', 'shared/console.css', 'shared/appearance.js', 'shared/first-use.js'];
 const files = new Map(ui.map(file => [file, readFileSync(path.join(root, 'console', file))]));
+// Never copy an entire release folder. The verifier emits exactly the signed
+// public triple and refuses site bundles. No private signer is used here.
+for (const channel of ['canary', 'stable']) {
+  const prefix = 'GHOSTFLEET_LINUX_' + channel.toUpperCase();
+  const inputs = ['DIRECTORY', 'POLICY', 'KEYRING', 'SHA256'].map(k => process.env[prefix + '_' + k]);
+  if (!inputs.some(v => v !== undefined)) {
+    if (release?.deployment.vars[prefix]) throw new Error('LINUX_FEED_INPUT_REQUIRED');
+    continue;
+  }
+  if (!release || inputs.slice(0, 3).some(v => !v || !path.isAbsolute(v)) ||
+      !/^[a-f0-9]{64}$/.test(inputs[3] ?? '')) throw new Error('LINUX_FEED_INPUT_INVALID');
+  const verified = spawnSync('python3', ['-B', path.join(root, 'linux/assets.py'),
+    release.deployment.vars.GHOSTFLEET_NODE_ORIGIN, channel, ...inputs],
+    { encoding: 'utf8', timeout: 20000, maxBuffer: 6 * 1024 * 1024 });
+  if (verified.status !== 0) throw new Error('LINUX_FEED_NOT_VERIFIED');
+  const bundle = JSON.parse(verified.stdout);
+  const index = 'public-' + channel + '.txt';
+  for (const name of [index, index + '.sig', inputs[3] + '.zip']) {
+    files.set('bootstrap/linux/' + name, Buffer.from(bundle[name], 'base64'));
+  }
+  release.deployment.vars[prefix] = inputs[3];
+}
 // Both assets run on Linux. Use their canonical LF bytes on every host.
 const linuxSource = file => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const script = Buffer.from(linuxSource('scripts/heartbeat.py'), 'utf8');

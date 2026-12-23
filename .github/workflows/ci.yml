@@ -37,6 +37,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           docker run --rm -v "$PWD/linux:/src/linux:ro" -v "$PWD/test:/src/test:ro" \
+            -v "$PWD/scripts:/src/scripts:ro" \
             -w /src debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -yqq --no-install-recommends python3 gpg gpg-agent sqv

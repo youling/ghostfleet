@@ -43,6 +43,19 @@ export default {
       return json({ ok: true, protocol: 'ghostfleet-managed-enrollment/v1', node_origin: node, artifact });
     }
     if (isNode && request.method === 'GET' && u.pathname === '/enroll.sh') return enrollmentEntry(env);
+    if (isNode && request.method === 'GET' && u.pathname.startsWith('/bootstrap/linux/')) {
+      for (const channel of ['canary', 'stable']) {
+        const pin = env['GHOSTFLEET_LINUX_' + channel.toUpperCase()];
+        if (!env.ASSETS || !/^[0-9a-f]{64}$/.test(pin ?? '')) continue;
+        const index = '/bootstrap/linux/public-' + channel + '.txt';
+        if (![index, index + '.sig', '/bootstrap/linux/' + pin + '.zip'].includes(u.pathname)) continue;
+        const asset = await env.ASSETS.fetch(request);
+        return new Response(asset.body, {status: asset.status, headers: {
+          'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream',
+        }});
+      }
+      return denied('RELEASE_UNAVAILABLE', 404);
+    }
     if (isNode && request.method === 'GET' &&
         ['/bootstrap/stable.txt', '/bootstrap/stable.txt.sig'].includes(u.pathname)) {
       if (!env.ASSETS || env.GHOSTFLEET_SIGNED_PRESENCE !== env.GHOSTFLEET_INSTALLER_SHA256 ||
