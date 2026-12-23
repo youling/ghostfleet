@@ -36,7 +36,9 @@ def state(unit):
 def maintenance():
     import fcntl
     parent = Path('/run/ghostfleet-presence')
-    ensure(parent)
+    if not os.path.lexists(parent):
+        parent.mkdir(mode=0o700)
+    checked(parent, directory=True)
     fd = os.open(parent / 'maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'rb') as lock:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

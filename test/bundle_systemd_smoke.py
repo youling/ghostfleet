@@ -15,6 +15,7 @@ base = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(base / 'linux'))
 import build
 import archive
+import guard
 import system
 
 # Hosted tool caches can have a shared /opt parent. Keep the real guard checks
@@ -86,7 +87,20 @@ try:
     assert system.CONFIG.read_bytes() == identity
     assert system.state(unit.name)['Result'] == 'success'
     assert system.command(second) + ' report' in system.state(unit.name)['ExecStart']
-    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH ROLLBACK IDENTITY')
+    # Simulate loss of the writer after the atomic switch and before commit.
+    # Only the boot-enabled unit may resolve this transaction.
+    previous = guard.Guard(root, system.System())
+    with previous.exclusive():
+        guard.write(previous.journal, json.dumps(dict(before=second, after=first,
+                    config=previous.system.identity())).encode())
+        previous.select(first)
+    system.ctl('reset-failed', system.UPGRADE)
+    system.ctl('start', system.UPGRADE)
+    assert previous.active() == second and not previous.journal.exists()
+    assert system.state(unit.name)['Result'] == 'success'
+    assert system.command(second) + ' report' in system.state(unit.name)['ExecStart']
+    assert system.CONFIG.read_bytes() == identity
+    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH ROLLBACK IDENTITY INTERRUPTED')
 finally:
     subprocess.run(['/usr/bin/journalctl', '-b', '--no-pager', '-n', '55',
                     '-u', system.UPGRADE, '-u', unit.name])

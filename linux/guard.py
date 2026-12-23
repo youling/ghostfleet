@@ -179,7 +179,7 @@ class Guard:
             self.inspect(pin)
         except Exception:
             self.recover()
-            raise
+            raise ValueError('ACTIVATION_FAILED_ROLLED_BACK') from None
         write(self.root / 'committed.json', json.dumps(task).encode())
         self.journal.unlink()
         sync(self.root)

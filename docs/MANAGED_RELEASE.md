@@ -1,5 +1,7 @@
 # 受管组件复核 / Managed release verification
 
+[Linux 单包升级与恢复 / Linux bundle and recovery](LINUX_BUNDLE.md)
+
 仅在已授权的控制端运行。节点的上报脚本不安装执行器、不代办授权。首次登记或重装后，按原节点已批准的组件清单复核。没有选用的组件不计作缺失。更新前保留完整生效策略及其摘要，包含实例覆盖。实例构建器逐节点生成 plan，before 和 after 为切换前后规范化 JSON 的 SHA-256，rejoin_id 为本次服务端签发的恢复标识，初次登记为 null。不要从心跳重建目标权限。
 
 Run on the authorized controller. Keep the reporter independent of runtime installation and permissions. Reconcile only selected components. The instance builder must use the complete effective policy including overlays, emit before and after fingerprints over canonical JSON and bind the server-issued rejoin_id (null on first enrollment). Never derive desired grants from heartbeat data.
