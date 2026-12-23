@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from archive import MAX_BYTES, SUPERVISOR, decode, require, version_tuple
@@ -26,8 +27,11 @@ def policy(raw):
     data = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(data, dict) and set(data) == {'origin', 'channel', 'signer', 'keyring_sha256'}
             and all(type(v) is str for v in data.values()), 'BAD_UPDATE_POLICY')
-    require(re.fullmatch(r'https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}',
-                         data['origin']) and len(data['origin']) < 262, 'BAD_RELEASE_ORIGIN')
+    url = urllib.parse.urlsplit(data['origin'])
+    require(url.scheme == 'https' and url.hostname and len(url.hostname) <= 253
+            and data['origin'] == urllib.parse.urlunsplit(('https', url.hostname, '', '', ''))
+            and re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}',
+                             url.hostname), 'BAD_RELEASE_ORIGIN')
     require(data['channel'] in ('canary', 'stable') and
             re.fullmatch('[A-F0-9]{40}|[A-F0-9]{64}', data['signer']) and
             re.fullmatch('[a-f0-9]{64}', data['keyring_sha256']), 'BAD_UPDATE_POLICY')
