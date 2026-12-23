@@ -64,6 +64,16 @@ def install(version, fail=False, recheck=False):
     stub = 'raise ClientError("FIXTURE_FAILURE")' if fail else (
         'return dict(node_uid=path.split("/")[3], received_at="test")')
     files['reporter.py'] += ('\n\ndef post_json(origin, path, *args):\n    ' + stub + '\n').encode()
+    if version == '1.0.1':
+        # Require the actual report invocation to receive the changed unit map,
+        # not just the guard's preflight read of the root-owned file.
+        files['reporter.py'] += b"""
+original_report = report
+def report(config, **kwargs):
+    if config['units']['ssh'] != 'fixture-reloaded.service':
+        raise ClientError('STALE_CONFIG')
+    return original_report(config, **kwargs)
+"""
     data = archive.encode(files)
     pin = sha256(data).hexdigest()
     with tempfile.TemporaryDirectory() as directory:
@@ -91,6 +101,10 @@ try:
     started = system.state(unit.name)['ExecMainExitTimestampMonotonic']
     assert install('1.0.0', recheck=True) == first
     assert system.state(unit.name)['ExecMainExitTimestampMonotonic'] == started
+    assert system.CONFIG.read_bytes() == identity
+    config['units'] = dict(config['units'], ssh='fixture-reloaded.service')
+    guard.write(system.CONFIG, json.dumps(config).encode())
+    identity = system.CONFIG.read_bytes()
     second = install('1.0.1')
     assert (root / 'current').resolve().name == second
     install('1.0.2', fail=True)
@@ -112,7 +126,7 @@ try:
     assert system.state(unit.name)['Result'] == 'success'
     assert system.command(second) + ' report' in system.state(unit.name)['ExecStart']
     assert system.CONFIG.read_bytes() == identity
-    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH ROLLBACK IDENTITY INTERRUPTED ENROLL_RECHECK')
+    print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH RELOAD ROLLBACK IDENTITY INTERRUPTED ENROLL_RECHECK')
 finally:
     subprocess.run(['/usr/bin/journalctl', '-b', '--no-pager', '-n', '55',
                     '-u', system.UPGRADE, '-u', unit.name])
