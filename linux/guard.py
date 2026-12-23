@@ -8,6 +8,7 @@ import re
 import runpy
 import stat
 import tempfile
+import time
 
 from archive import MAX_BYTES, check_names, decode, encode, require, version_tuple
 
@@ -178,12 +179,14 @@ class Guard:
         sync(self.root)
         return 'ROLLED_BACK'
 
-    def run(self):
+    def run(self, *, approved=None, deadline=None):
         if os.path.lexists(self.journal):
             return self.recover()
-        if not os.path.lexists(self.pending):
+        if approved is None and not os.path.lexists(self.pending):
             return 'IDLE'
-        task = self.read(self.pending)
+        if approved is not None:
+            require(not os.path.lexists(self.pending), 'UPGRADE_PENDING')
+        task = self.read(self.pending) if approved is None else approved
         old, pin = task['before'], task['after']
         proof = json.dumps(dict(pin=pin, config=task['config']), sort_keys=True).encode()
         try:
@@ -197,10 +200,15 @@ class Guard:
                 checked(self.probe)
                 if self.probe.read_bytes() == proof and self.system.healthy(pin):
                     return 'UNCHANGED'
-            os.replace(self.pending, self.journal)
-            sync(self.root)
+            if approved is None:
+                os.replace(self.pending, self.journal)
+                sync(self.root)
+            else:
+                require(time.time() < deadline, 'INDEX_EXPIRED')
+                write(self.journal, json.dumps(task).encode())
         finally:
-            self.pending.unlink(missing_ok=True)
+            if approved is None:
+                self.pending.unlink(missing_ok=True)
         try:
             self.select(pin)
             self.system.activate(pin)

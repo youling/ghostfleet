@@ -39,7 +39,7 @@ jobs:
           python3 -B linux/build.py repeat.zip
           cmp ghostfleet-linux.zip repeat.zip
           sha256sum --check SHA256SUMS
-          systemd-analyze verify linux/ghostfleet-upgrade.service
+          systemd-analyze verify linux/ghostfleet-upgrade.service linux/ghostfleet-linux-update.{service,timer}
       - name: Exercise the real systemd switch and rollback on a fresh hosted VM
         if: runner.environment == 'github-hosted'
         run: sudo /usr/bin/python3 -I -B test/bundle_systemd_smoke.py --fresh-hosted-runner

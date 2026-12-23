@@ -1,0 +1,16 @@
+[Unit]
+Description=Check the signed GhostFleet Linux release and reconcile the installed generation
+After=network-online.target ghostfleet-upgrade.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/ghostfleet/guardian.zip poll
+ExecStopPost=/usr/bin/python3 -I -B /opt/ghostfleet/guardian.zip recover
+TimeoutStartSec=300
+TimeoutStopSec=150
+UMask=0077
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

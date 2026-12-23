@@ -29,7 +29,8 @@ timer = system.UNITS / system.TIMER
 legacy = Path('/usr/local/libexec/ghostfleet-heartbeat.py')
 snapshot = Path('/run/ghostfleet-heartbeat-services.json')
 for path in (root, conf, unit, timer, legacy, snapshot, system.OVERRIDE.parent,
-             system.UNITS / system.UPGRADE, Path('/run/ghostfleet-presence')):
+             system.UNITS / system.UPGRADE, system.UNITS / 'ghostfleet-linux-update.service',
+             system.UNITS / 'ghostfleet-linux-update.timer', Path('/run/ghostfleet-presence')):
     if os.path.lexists(path):
         sys.exit('NOT_A_FRESH_VM')
 
@@ -59,7 +60,7 @@ system.ctl('enable', '--now', timer.name)
 def install(version, fail=False, recheck=False):
     raw = build.package(version)
     files = archive.decode(raw, sha256(raw).hexdigest())
-    for filename in ('system.py', system.UPGRADE):
+    for filename in ('system.py', system.UPGRADE, 'ghostfleet-linux-update.service'):
         files[filename] = files[filename].replace(b'/opt/ghostfleet', str(root).encode())
     stub = 'raise ClientError("FIXTURE_FAILURE")' if fail else (
         'return dict(node_uid=path.split("/")[3], received_at="test")')
@@ -97,6 +98,7 @@ def report(config, **kwargs):
 
 try:
     first = install('1.0.0')
+    assert system.state('ghostfleet-linux-update.timer')['ActiveState'] == 'active'
     assert (root / 'current').resolve().name == first
     started = system.state(unit.name)['ExecMainExitTimestampMonotonic']
     assert install('1.0.0', recheck=True) == first
@@ -128,6 +130,8 @@ try:
     assert system.CONFIG.read_bytes() == identity
     print('REAL_SYSTEMD_BUNDLE_OK FIRST REPEAT SWITCH RELOAD ROLLBACK IDENTITY INTERRUPTED ENROLL_RECHECK')
 finally:
+    if (system.UNITS / 'ghostfleet-linux-update.timer').exists():
+        system.ctl('disable', '--now', 'ghostfleet-linux-update.timer')
     subprocess.run(['/usr/bin/journalctl', '-b', '--no-pager', '-n', '55',
                     '-u', system.UPGRADE, '-u', unit.name])
     system.ctl('disable', '--now', timer.name)

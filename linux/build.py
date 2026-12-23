@@ -21,13 +21,12 @@ def assemble():
 
 
 def package(version, host=None):
-    from archive import encode, version_tuple
+    from archive import SUPERVISOR, encode, version_tuple
     version_tuple(version)
     legacy, reporter = assemble()
     if source(SCRIPTS / 'heartbeat.py') != legacy:
         raise ValueError('REGENERATE_COMPATIBILITY_CLIENT')
-    files = {k: source(HERE / k) for k in ('app.py', 'archive.py', 'guard.py', 'system.py',
-                                           'ghostfleet-upgrade.service', '__main__.py')}
+    files = {k: source(HERE / k) for k in (*SUPERVISOR, 'app.py')}
     files.update({k: source(SCRIPTS / k) for k in ('enroll-managed.py', 'verify_rejoin.py',
                                                      'managed_release.py', 'verify_uplinks.py')})
     files.update({'VERSION': version.encode(), 'reporter.py': reporter})

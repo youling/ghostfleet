@@ -4,8 +4,10 @@ import io
 import re
 import zipfile
 
-REQUIRED = frozenset(('app.py', 'archive.py', 'guard.py', 'system.py', 'ghostfleet-upgrade.service',
-                      '__main__.py', 'reporter.py', 'VERSION', 'enroll-managed.py',
+SUPERVISOR = ('__main__.py', 'archive.py', 'guard.py', 'system.py', 'feed.py',
+              'ghostfleet-upgrade.service', 'ghostfleet-linux-update.service', 'ghostfleet-linux-update.timer')
+REQUIRED = frozenset((*SUPERVISOR, 'app.py',
+                      'reporter.py', 'VERSION', 'enroll-managed.py',
                       'verify_rejoin.py', 'managed_release.py', 'verify_uplinks.py'))
 MAX_BYTES = 4 * 1024 * 1024
 

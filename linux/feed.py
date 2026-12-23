@@ -1,0 +1,131 @@
+"""Fixed Linux release feed. No instructions, credentials or trust from the network."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from archive import MAX_BYTES, SUPERVISOR, decode, require, version_tuple
+from guard import checked
+
+POLICY = Path('/etc/ghostfleet/linux-update.json')
+RING = POLICY.with_name('linux-release.gpg')
+
+
+def policy(raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), 'DUPLICATE_SETTING')
+        return obj
+    require(len(raw) <= 4096, 'BAD_UPDATE_POLICY')
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and set(data) == {'origin', 'channel', 'signer', 'keyring_sha256'}
+            and all(type(v) is str for v in data.values()), 'BAD_UPDATE_POLICY')
+    require(re.fullmatch(r'https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}',
+                         data['origin']) and len(data['origin']) < 262, 'BAD_RELEASE_ORIGIN')
+    require(data['channel'] in ('canary', 'stable') and
+            re.fullmatch('[A-F0-9]{40}|[A-F0-9]{64}', data['signer']) and
+            re.fullmatch('[a-f0-9]{64}', data['keyring_sha256']), 'BAD_UPDATE_POLICY')
+    return data
+
+
+def trust():
+    checked(POLICY.parent, directory=True)
+    checked(POLICY)
+    checked(RING)
+    data = policy(POLICY.read_bytes())
+    key = RING.read_bytes()
+    require(0 < len(key) <= 65536 and sha256(key).hexdigest() == data['keyring_sha256'], 'KEYRING_DRIFT')
+    return data, key
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError('UPDATE_REDIRECT_REFUSED')
+
+
+def download(origin, name, limit):
+    url = origin + '/bootstrap/linux/' + name
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    request = urllib.request.Request(url, headers={'User-Agent': 'GhostFleet-Reporter/1'})
+    try:
+        with opener.open(request, timeout=15) as response:
+            require(response.status == 200 and response.geturl() == url, 'UPDATE_RESPONSE_INVALID')
+            data = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise ValueError('UPDATE_HTTP_ERROR') from None
+    except OSError:
+        raise ValueError('UPDATE_UNAVAILABLE') from None
+    require(0 < len(data) <= limit, 'UPDATE_SIZE_INVALID')
+    return data
+
+
+def index(origin, channel, flavor, version, pin, start):
+    version_tuple(version)
+    require(flavor in ('public', 'site') and channel in ('canary', 'stable')
+            and re.fullmatch('[0-9a-f]{64}', pin), 'INVALID_RELEASE')
+    return (f'ghostfleet-linux/v1 {origin} {channel} {flavor} {version} {pin} '
+            f'{start} {start + 86400}\n').encode('ascii')
+
+
+def verify(data, key, raw, sig, flavor):
+    require(0 < len(raw) <= 512 and 0 < len(sig) <= 8192 and
+            sha256(key).hexdigest() == data['keyring_sha256'], 'BAD_RELEASE_METADATA')
+    with tempfile.TemporaryDirectory() as work:
+        ring, proof = Path(work, 'release.gpg'), Path(work, 'index.sig')
+        ring.write_bytes(key)
+        proof.write_bytes(sig)
+        status = subprocess.run(['/usr/bin/gpgv', '--homedir', work, '--keyring', str(ring),
+                                  '--status-fd', '1', str(proof), '-'], input=raw,
+                                capture_output=True, timeout=10, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    valid = [line.split() for line in status.stdout.splitlines() if line.startswith(b'[GNUPG:] VALIDSIG ')]
+    require(status.returncode == 0 and len(valid) == 1 and len(valid[0]) >= 12 and
+            valid[0][-1] == data['signer'].encode(), 'UPDATE_SIGNATURE_INVALID')
+    parts = raw.decode('ascii').split(' ')
+    require(len(parts) == 8 and re.fullmatch('[0-9]{10}', parts[6]), 'INVALID_UPDATE_INDEX')
+    version, pin, start = parts[4], parts[5], int(parts[6])
+    require(raw == index(data['origin'], data['channel'], flavor, version, pin, start), 'INDEX_SCOPE_MISMATCH')
+    require(start <= time.time() < start + 86400, 'INDEX_EXPIRED_OR_FUTURE')
+    return version, pin, start + 86400
+
+
+def fetch(data, key, flavor):
+    name = flavor + '-' + data['channel'] + '.txt'
+    return verify(data, key, download(data['origin'], name, 512),
+                  download(data['origin'], name + '.sig', 8192), flavor)
+
+
+def poll(guard):
+    # Caller holds upgrade.lock for the whole cycle. Reconcile existing work first.
+    if os.path.lexists(guard.journal):
+        return guard.recover()
+    require(not os.path.lexists(guard.pending), 'UPGRADE_PENDING')
+    guard.system.check_writer()
+    old = guard.active()
+    require(old, 'INSTALLATION_REQUIRED')
+    version, site = guard.inspect(old)
+    data, key = trust()
+    target, pin, expires = fetch(data, key, 'site' if site else 'public')
+    if pin == old:
+        require(version_tuple(target) == version, 'VERSION_MISMATCH')
+        raw = None
+    else:
+        require(version_tuple(target) > version, 'DOWNGRADE_OR_REPACK')
+        raw = download(data['origin'], pin + '.zip', MAX_BYTES)
+        files = decode(raw, pin)
+        require(files['VERSION'] == target.encode() and ('host.pyz' in files) == site, 'ARTIFACT_MISMATCH')
+        require(all(files[k] == (guard.tree(old) / k).read_bytes() for k in SUPERVISOR),
+                'GUARD_MIGRATION_REQUIRED')
+    require(trust() == (data, key) and time.time() < expires, 'UPDATE_TRUST_CHANGED')
+    # Do not leave a replayable network request on disk. Only the switch journal
+    # is durable, and it always means recover the previous generation at boot.
+    if raw is not None:
+        guard.candidate(raw, pin)
+    task = dict(before=old, after=pin, config=guard.system.identity())
+    return guard.run(approved=task, deadline=expires)
