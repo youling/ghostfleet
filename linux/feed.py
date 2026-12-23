@@ -116,6 +116,14 @@ def index(origin, channel, flavor, version, pin, start):
             f'{start} {start + 86400}\n').encode('ascii')
 
 
+def verifier():
+    for executable in ('/usr/bin/gpgv', '/usr/bin/sqv'):
+        if Path(executable).is_file():
+            require(os.access(executable, os.X_OK), 'UPDATE_VERIFIER_UNAVAILABLE')
+            return executable
+    raise ValueError('UPDATE_VERIFIER_UNAVAILABLE')
+
+
 def verify(data, key, raw, sig, flavor):
     require(0 < len(raw) <= 512 and 0 < len(sig) <= 8192, 'BAD_RELEASE_METADATA')
     require(0 < len(key) <= 65536 and sha256(key).hexdigest() == data['keyring_sha256'], 'KEYRING_DRIFT')
@@ -123,12 +131,20 @@ def verify(data, key, raw, sig, flavor):
         ring, proof = Path(work, 'release.gpg'), Path(work, 'index.sig')
         ring.write_bytes(key)
         proof.write_bytes(sig)
-        status = subprocess.run(['/usr/bin/gpgv', '--homedir', work, '--keyring', str(ring),
-                                  '--status-fd', '1', str(proof), '-'], input=raw,
-                                capture_output=True, timeout=10, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
-    valid = [line.split() for line in status.stdout.splitlines() if line.startswith(b'[GNUPG:] VALIDSIG ')]
-    require(status.returncode == 0 and len(valid) == 1 and len(valid[0]) >= 12 and
-            valid[0][-1] == data['signer'].encode(), 'UPDATE_SIGNATURE_INVALID')
+        tool = verifier()
+        document = Path(work, 'index')
+        document.write_bytes(raw)
+        if tool == '/usr/bin/gpgv':
+            args = ['--homedir', work, '--keyring', str(ring), '--status-fd', '1', str(proof), str(document)]
+        else:
+            args = ['--keyring', str(ring), '--signature-file', str(proof), str(document)]
+        status = subprocess.run([tool, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+                                env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'HOME': work})
+    lines = status.stdout.splitlines()
+    if tool == '/usr/bin/gpgv':
+        valid = [line.split() for line in lines if line.startswith(b'[GNUPG:] VALIDSIG ')]
+        lines = [row[-1] if len(row) >= 12 else b'' for row in valid]
+    require(status.returncode == 0 and lines == [data['signer'].encode()], 'UPDATE_SIGNATURE_INVALID')
     parts = raw.decode('ascii').split(' ')
     require(len(parts) == 8 and re.fullmatch('[0-9]{10}', parts[6]), 'INVALID_UPDATE_INDEX')
     version, pin, start = parts[4], parts[5], int(parts[6])

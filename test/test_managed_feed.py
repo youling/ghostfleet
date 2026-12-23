@@ -48,9 +48,24 @@ class Feed(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'UPDATE_TRUST_PENDING'):
                 feed.trust()
 
+    def test_rejection_never_changes_verifier(self):
+        with patch.object(feed, 'verifier', return_value='/usr/bin/gpgv'), \
+                patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, b'')) as run:
+            with self.assertRaisesRegex(ValueError, 'UPDATE_SIGNATURE_INVALID'):
+                feed.verify(self.data, b'ring', b'index', b'invalid', 'site')
+            run.assert_called_once()
+
+    @unittest.skipUnless(Path('/usr/bin/sqv').exists() and Path('/usr/bin/gpg').exists(), 'requires sqv')
+    def test_native_sqv(self):
+        with patch.object(feed, 'verifier', return_value='/usr/bin/sqv'):
+            self.check_signer()
+
     @unittest.skipUnless(all(Path('/usr/bin', tool).exists() for tool in ('gpg', 'gpgv', 'gpgconf')),
                          'requires native GPG')
     def test_signer_release_boundary(self):
+        self.check_signer()
+
+    def check_signer(self):
         home = self.root/'home'
         home.mkdir(mode=0o700)
         env = dict(PATH='/usr/bin:/bin', GNUPGHOME=str(home), LC_ALL='C')

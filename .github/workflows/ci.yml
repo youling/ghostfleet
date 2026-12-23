@@ -33,6 +33,16 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome)" npm --prefix console-ui test
       - name: Python client regressions
         run: npm run test:python
+      - name: Verify a real signed Linux feed with Debian stable sqv
+        if: runner.environment == 'github-hosted'
+        run: |
+          docker run --rm -v "$PWD/linux:/src/linux:ro" -v "$PWD/test:/src/test:ro" \
+            -w /src debian:trixie-slim sh -ec '
+              apt-get update -qq
+              apt-get install -yqq --no-install-recommends python3 gpg gpg-agent sqv
+              test -x /usr/bin/sqv
+              test -x /usr/bin/gpg
+              python3 -B -m unittest -v test.test_managed_feed.Feed.test_native_sqv'
       - name: Build and verify the reproducible Linux package
         run: |
           python3 -B linux/build.py ghostfleet-linux.zip > SHA256SUMS
