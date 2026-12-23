@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -16,6 +17,7 @@ from guard import checked, write
 
 POLICY = Path('/etc/ghostfleet/linux-update.json')
 RING = POLICY.with_name('linux-release.gpg')
+INBOX = Path('/var/lib/ghostfleet-linux-inbox')
 
 
 def policy(raw):
@@ -25,8 +27,12 @@ def policy(raw):
         return obj
     require(len(raw) <= 4096, 'BAD_UPDATE_POLICY')
     data = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(data, dict) and set(data) == {'origin', 'channel', 'signer', 'keyring_sha256'}
-            and all(type(v) is str for v in data.values()), 'BAD_UPDATE_POLICY')
+    keys = {'origin', 'channel', 'signer', 'keyring_sha256'}
+    require(isinstance(data, dict) and set(data) in (keys, keys | {'inbox_uid'})
+            and all(type(data[k]) is str for k in keys), 'BAD_UPDATE_POLICY')
+    if 'inbox_uid' in data:
+        uid = data['inbox_uid']
+        require(type(uid) is int and 0 < uid < 2**32 - 1, 'BAD_INBOX_UID')
     url = urllib.parse.urlsplit(data['origin'])
     require(url.scheme == 'https' and url.hostname and len(url.hostname) <= 253
             and data['origin'] == urllib.parse.urlunsplit(('https', url.hostname, '', '', ''))
@@ -77,13 +83,15 @@ def status(guard, timer):
     try:
         config, _ = trust()
         channel = config['channel']
+        transport = 'inbox' if 'inbox_uid' in config else 'https'
     except (OSError, ValueError):
         channel = 'UNVERIFIED'
+        transport = 'UNVERIFIED'
     return dict(version='.'.join(map(str, version)) if version else None,
                 sha256=pin, flavor=('site' if site else 'public') if version else None,
                 timer=timer['ActiveState'], startup=timer['UnitFileState'],
                 recovery_required=os.path.lexists(guard.journal), pending=os.path.lexists(guard.pending),
-                channel=channel, last_check=last)
+                channel=channel, transport=transport, last_check=last)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -153,10 +161,34 @@ def verify(data, key, raw, sig, flavor):
     return version, pin, start + 86400
 
 
+def receive(data, name, limit):
+    if 'inbox_uid' not in data:
+        return download(data['origin'], name, limit)
+    # Only three pre-created files. The sender cannot replace the directory,
+    # write policy, select an executable or supply any path to the reader.
+    slot = 'package.zip' if re.fullmatch('[0-9a-f]{64}\\.zip', name) else name
+    require(slot == 'package.zip' or re.fullmatch(
+        r'(public|site)-(canary|stable)\.txt(\.sig)?', slot), 'INVALID_SLOT')
+    checked(INBOX.parent, directory=True)
+    checked(INBOX, directory=True)
+    try:
+        fd = os.open(INBOX / slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == data['inbox_uid']
+                    and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= limit, 'INVALID_INBOX_FILE')
+            raw = os.read(fd, limit + 1)
+            require(len(raw) == st.st_size, 'INBOX_CHANGED')
+            return raw
+        finally:
+            os.close(fd)
+    except OSError:
+        raise ValueError('INBOX_UNAVAILABLE') from None
+
+
 def fetch(data, key, flavor):
     name = flavor + '-' + data['channel'] + '.txt'
-    return verify(data, key, download(data['origin'], name, 512),
-                  download(data['origin'], name + '.sig', 8192), flavor)
+    return verify(data, key, receive(data, name, 512), receive(data, name + '.sig', 8192), flavor)
 
 
 def poll(guard):
@@ -175,7 +207,7 @@ def poll(guard):
         raw = None
     else:
         require(version_tuple(target) > version, 'DOWNGRADE_OR_REPACK')
-        raw = download(data['origin'], pin + '.zip', MAX_BYTES)
+        raw = receive(data, pin + '.zip', MAX_BYTES)
         files = decode(raw, pin)
         require(files['VERSION'] == target.encode() and ('host.pyz' in files) == site, 'ARTIFACT_MISMATCH')
         require(all(files[k] == (guard.tree(old) / k).read_bytes() for k in SUPERVISOR),

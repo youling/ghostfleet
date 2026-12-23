@@ -68,6 +68,16 @@ The first verified switch schedules a check after two minutes and then every 15 
 
 When gpgv is absent, hosts can instead use Debian sqv with detached signature support. A verification failure never triggers another verifier.
 
+### 受限网络中的签名投递 / Signed delivery without a new listener
+
+默认走 HTTPS。只有本机管理员在节点策略中显式加入正整数 `inbox_uid` 才改用本地投递，删除该字段即恢复 HTTPS。两种模式共享签名来源、频道、有效期和防降级检查。切换传输不改变心跳或身份。不要将该字段加到签名机策略中。
+
+在可信系统目录下预建 root 持有的 `/var/lib/ghostfleet-linux-inbox`，禁止组和其他人写入目录。仅让投递用户持有三个预建的 0600 普通文件。依次原位写入 `package.zip`、`public-canary.txt.sig`、`public-canary.txt`，后两项按实际类型和频道命名。逐项核对摘要。不可投递密钥或策略。投递端不运行安装命令。半写、过期、签名或摘要错误保留现役版本，下个周期再查，不自动改走网络。未启用该接口的旧守护须先按独立升级流程迁移。
+
+HTTPS remains the default. Only a positive integer `inbox_uid` in the node's local policy selects staged delivery. Remove it to restore HTTPS. Keep the release owner's policy unchanged. The signed origin, channel, lifetime, package digest and downgrade checks still apply.
+
+Pre-create the root-owned directory above with no group or other write access. Only the three pre-created mode 0600 regular files belong to the delivery user. Write the ZIP, detached signature and index in place in that order, adjusting the metadata names to the configured flavor and channel. Verify each digest. Never deliver trust or policy through this directory. The sender does not install. Partial or invalid transfers leave the active version in place until a later poll. There is no network fallback. Older guardians require separate migration first.
+
 ### 复用纳管域名 / Use the existing enrollment origin
 
 只为通用公开包开启。沿现有 `scripts/build-presence.mjs --deployment-config ... --output-config ...` 发行流程，在 Linux 构建机上为每条启用的通道设置四个环境变量。以灰度为例，稳定通道将 CANARY 替换为 STABLE。现有上报器的发行参数保持不变。签名和构建可以在不同机器进行，构建无需签名私钥。

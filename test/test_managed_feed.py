@@ -45,6 +45,49 @@ class Feed(unittest.TestCase):
                 feed.download(self.data['origin'], 'public-canary.txt', 512)
             self.assertEqual(get.call_args.args[0].header_items(), [('User-agent', 'GhostFleet-Reporter/1')])
 
+    def test_inbox_is_an_explicit_local_policy(self):
+        for uid in [False, 0, -1, '1001', None, 2**32-1]:
+            with self.assertRaisesRegex(ValueError, 'BAD_INBOX_UID'):
+                feed.policy(json.dumps(dict(self.data, inbox_uid=uid)).encode())
+        config = dict(self.data, inbox_uid=1001)
+        self.assertEqual(feed.policy(json.dumps(config).encode()), config)
+
+    @unittest.skipUnless(hasattr(feed.os, 'O_NOFOLLOW'), 'POSIX inbox')
+    def test_untrusted_delivery_cannot_redirect_or_fall_back(self):
+        os = feed.os
+        data = dict(self.data, inbox_uid=os.getuid())
+        inbox = self.root/'inbox'
+        inbox.mkdir(mode=0o755)
+        slot = inbox/'package.zip'
+        pin = 'a'*64+'.zip'
+        with patch.object(feed, 'INBOX', inbox), patch.object(feed, 'download') as net:
+            for leaf in (pin, '../file'):
+                with self.assertRaises(ValueError):
+                    feed.receive(data, leaf, 4)
+            slot.write_bytes(b'test')
+            slot.chmod(0o600)
+            self.assertEqual(feed.receive(data, pin, 4), b'test')
+            with self.assertRaisesRegex(ValueError, 'INVALID_INBOX_FILE'):
+                feed.receive(dict(data, inbox_uid=os.getuid()+1), pin, 4)
+            with self.assertRaisesRegex(ValueError, 'INVALID_INBOX_FILE'):
+                feed.receive(data, pin, 3)
+            inbox.chmod(0o777)
+            with self.assertRaisesRegex(ValueError, 'UNSAFE_DIRECTORY'):
+                feed.receive(data, pin, 4)
+            inbox.chmod(0o755)
+            slot.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, 'INVALID_INBOX_FILE'):
+                feed.receive(data, pin, 4)
+            slot.unlink()
+            slot.symlink_to(self.root)
+            with self.assertRaisesRegex(ValueError, 'INBOX_UNAVAILABLE'):
+                feed.receive(data, pin, 4)
+            slot.unlink()
+            os.mkfifo(slot)
+            with self.assertRaisesRegex(ValueError, 'INVALID_INBOX_FILE'):
+                feed.receive(data, pin, 4)
+            net.assert_not_called()
+
     def test_trust_requires_local_approval(self):
         with patch.object(feed, 'POLICY', self.root/'policy'), patch.object(feed, 'RING', self.root/'ring'):
             with self.assertRaisesRegex(ValueError, 'UPDATE_TRUST_PENDING'):
@@ -93,6 +136,20 @@ class Feed(unittest.TestCase):
             self.assertEqual(publish.release('sign', *args)[0], 'SIGNED_NOT_PUBLISHED')
         raw = (out/'site-canary.txt').read_bytes()
         sig = (out/'site-canary.txt.sig').read_bytes()
+        inbox = self.root/'inbox'
+        inbox.mkdir(mode=0o755)
+        with patch.object(feed, 'INBOX', inbox), patch.object(feed, 'download') as net:
+            settings = dict(data, inbox_uid=feed.os.getuid())
+            for name in ['site-canary.txt', 'site-canary.txt.sig', 'package.zip']:
+                leaf = inbox/name
+                leaf.write_bytes((out/(pin+'.zip' if name == 'package.zip' else name)).read_bytes())
+                leaf.chmod(0o600)
+            self.assertEqual(feed.fetch(settings, key, 'site')[:2], ('1.2.3', pin))
+            self.assertEqual(feed.receive(settings, pin+'.zip', feed.MAX_BYTES), payload)
+            (inbox/'site-canary.txt.sig').write_bytes(b'incomplete')
+            with self.assertRaisesRegex(ValueError, 'UPDATE_SIGNATURE_INVALID'):
+                feed.fetch(settings, key, 'site')
+            net.assert_not_called()
         with patch.object(feed, 'download', side_effect=lambda origin,name,limit: (out/name).read_bytes()):
             self.assertEqual(publish.release('readback', *args)[0], 'READBACK_OK')
             (out/(pin+'.zip')).write_bytes(b'other')
