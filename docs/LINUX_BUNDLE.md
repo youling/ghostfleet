@@ -31,7 +31,7 @@
 
 安装前通过独立可信渠道在目标主机配置根用户拥有的以下两个文件。配置只接受指定四个字段。签名者使用大写完整主指纹，公钥环摘要为小写 SHA-256。这里使用不可用的示例值。文件缺失显示 `GF_AUTOUPDATE_TRUST_PENDING`，仅有定时器不代表已收到发行。
 
-* `/etc/ghostfleet/linux-release.gpg` 二进制发行公钥环。不得在节点上放置签名私钥。
+* `/etc/ghostfleet/linux-release.gpg` 二进制发行公钥环。不得在节点上放置签名私钥。优先使用系统 gpgv，未安装时使用 Debian 的 sqv，验签失败不换工具。
 * `/etc/ghostfleet/linux-update.json` 更新来源、灰度或稳定通道、签名者及公钥环摘要。主机身份与上报设置仍保存在 `/etc/ghostfleet/presence.json`。新版本覆盖包内默认行为，保留这些本机文件。
 
 ```json
@@ -65,6 +65,8 @@ journalctl -u ghostfleet-linux-update.service -u ghostfleet-upgrade.service -n 3
 ```
 
 The first verified switch schedules a check after two minutes and then every 15 minutes after completion, with up to two minutes of jitter. An operator pause survives reinstall. Provision the binary release keyring and JSON above via an independent trusted path, owned by root. Use the full uppercase primary fingerprint and lowercase SHA-256 of the keyring. Missing trust leaves updates pending. The signing key stays with the release owner. Use the commands above on isolated Linux with GPG and an approved package pin. Publish the immutable ZIP first, then the detached signature and index together, and verify the published bytes. Renew before 24 hours. Use separate signed public and private site feeds, with distinct canary and stable indexes. Hosts need gpgv. Failed checks leave the installed version in place and retry on the next interval. Check the last result and timestamp, active digest and independent heartbeat. A pending journal takes precedence over new work. Do not delete it. Keep boot recovery enabled even when pausing the update timer.
+
+When gpgv is absent, hosts can instead use Debian sqv with detached signature support. A verification failure never triggers another verifier.
 
 ## English operations
 
