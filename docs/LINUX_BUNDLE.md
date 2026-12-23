@@ -64,9 +64,24 @@ release readback
 journalctl -u ghostfleet-linux-update.service -u ghostfleet-upgrade.service -n 30
 ```
 
-The first verified switch schedules a check after two minutes and then every 15 minutes after completion, with up to two minutes of jitter. An operator pause survives reinstall. Provision the binary release keyring and JSON above via an independent trusted path, owned by root. Use the full uppercase primary fingerprint and lowercase SHA-256 of the keyring. Missing trust leaves updates pending. The signing key stays with the release owner. Use the commands above on isolated Linux with GPG and an approved package pin. Publish the immutable ZIP first, then the detached signature and index together, and verify the published bytes. Renew before 24 hours. Use separate signed public and private site feeds, with distinct canary and stable indexes. Hosts need gpgv. Failed checks leave the installed version in place and retry on the next interval. Check the last result and timestamp, active digest and independent heartbeat. A pending journal takes precedence over new work. Do not delete it. Keep boot recovery enabled even when pausing the update timer.
+The first verified switch schedules a check after two minutes and then every 15 minutes after completion, with up to two minutes of jitter. An operator pause survives reinstall. Provision the binary release keyring and JSON above via an independent trusted path, owned by root. Use the full uppercase primary fingerprint and lowercase SHA-256 of the keyring. Missing trust leaves updates pending. The signing key stays with the release owner. Use the commands above on isolated Linux with GPG and an approved package pin. Publish the immutable ZIP first, then the detached signature and index together, and verify the published bytes. Renew before 24 hours. Use separate signed public and private site feeds, with distinct canary and stable indexes. Failed checks leave the installed version in place and retry on the next interval. Check the last result and timestamp, active digest and independent heartbeat. A pending journal takes precedence over new work. Do not delete it. Keep boot recovery enabled even when pausing the update timer.
 
 When gpgv is absent, hosts can instead use Debian sqv with detached signature support. A verification failure never triggers another verifier.
+
+### 复用纳管域名 / Use the existing enrollment origin
+
+只为通用公开包开启。沿现有 `scripts/build-presence.mjs --deployment-config ... --output-config ...` 发行流程，在 Linux 构建机上为每条启用的通道设置四个环境变量。以灰度为例，稳定通道将 CANARY 替换为 STABLE。现有上报器的发行参数保持不变。签名和构建可以在不同机器进行，构建无需签名私钥。
+
+| Variable | 值 / Value |
+| --- | --- |
+| `GHOSTFLEET_LINUX_CANARY_DIRECTORY` | 签发目录绝对路径 / absolute signed output directory |
+| `GHOSTFLEET_LINUX_CANARY_POLICY` | 上述本机策略的绝对路径，来源须为节点域名 / absolute policy path bound to the node origin |
+| `GHOSTFLEET_LINUX_CANARY_KEYRING` | 独立固定的公钥环绝对路径 / independently pinned public keyring, absolute path |
+| `GHOSTFLEET_LINUX_CANARY_SHA256` | 独立批准的 ZIP 摘要 / independently approved ZIP digest |
+
+构建器只读取和发布匹配的三件文件。原始部署配置保留在发行方，输出配置中的摘要由构建器生成。每次构建都要重新传入需保留的所有通道。使用现有 Worker 发布流程后，按上文执行 readback。不得用公开入口分发实例包、凭据或原始配置。未配置的通道返回 404。
+
+For public bundles only, pass all four variables per enabled channel to the existing Linux deployment build. Replace CANARY with STABLE for stable. Keep the original deployment configuration and existing reporter options. The builder verifies each triple and generates the bindings. Provide every channel to retain on each build. Deploy the generated configuration through the established release process and run readback. Unconfigured feeds return 404. Never publish site bundles or local trust settings here.
 
 ## English operations
 
