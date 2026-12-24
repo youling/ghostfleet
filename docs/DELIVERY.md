@@ -1,60 +1,62 @@
 # 阶段交付 / Staged delivery
 
-首次接入和重装涉及 K3s 时，下载前先做[发行资产缓存检查](K3S_ASSETS.md)。
-For K3s enrollment and recovery, [check existing release assets](K3S_ASSETS.md) before downloading.
+## 当前恢复入口
 
-| 字段 / Field | 值 / Value |
-| --- | --- |
-| 文档性质 / Classification | `DERIVED`：交付条件与依赖导航，不是状态数据库 / Delivery criteria and dependency navigation, not a status database |
-| `source_pointer` | [#11 当前目标与回执](https://github.com/youling/ghostfleet/issues/11)；[统一安装合同](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218722415)；[RC3 评审](https://github.com/youling/ghostfleet/pull/143#pullrequestreview-6091711303) |
-| 文档核对日期 / Documentation checked | `2026-11-28`；恢复时须核对原 Issue/PR live refs，不表示已经部署 / Revalidate live refs; this is not deployment evidence |
+**按要验收的能力选源码。** 主干、发布候选、实例回执分别核对。[#11](https://github.com/youling/ghostfleet/issues/11) 持有产品决策与现场记录，[#3](https://github.com/youling/ghostfleet/issues/3) 持有架构裁决。此页为 `DERIVED` 导航，2026-12-25 核对至 [主干 3b44fa7](https://github.com/youling/ghostfleet/commit/3b44fa7bd8555d450f8b70bc5a006124dd5bc9a1)。主干、PR 提交或合同变化时，先查原始记录和 Git 祖先，再更新本页与[责任图](ARCHITECTURE.md)。历史回执只沿固定来源复用。
 
-## 当前恢复入口：0.3.0 RC3
+| 要解决的问题 | 从哪里读 | 还需要什么证据 |
+| --- | --- | --- |
+| 主干有什么 | [v1 运维](PRESENCE.md)、[原生远控](REMOTE_ACCESS.md)、[#181](https://github.com/youling/ghostfleet/pull/181) 和 [Runner](../runner/README.md) | [#174](https://github.com/youling/ghostfleet/pull/174) 更新镜像固定值到 2.339.1。核对实际渲染值、接单与回退。主干模板仍为 `minRunners: 0`、`maxRunners: 2`。 |
+| 新机怎么加入 | [#158](https://github.com/youling/ghostfleet/issues/158) → [#159](https://github.com/youling/ghostfleet/pull/159) [入口合同](https://github.com/youling/ghostfleet/blob/42b82967a87466ceaeb427204349536256ae9dce/api/README.md)。按 [#160](https://github.com/youling/ghostfleet/issues/160) 客户端下载、[#161](https://github.com/youling/ghostfleet/issues/161) 身份和组件、[#162](https://github.com/youling/ghostfleet/issues/162) 签码次序、[#163](https://github.com/youling/ghostfleet/issues/163) 复跑分别验收 | 下载通过后仍要验证新机首报、所选能力与无副作用复跑。先裁决下方退出码差异。 |
+| 空盘如何找回原节点 | [#184](https://github.com/youling/ghostfleet/issues/184) → [#185](https://github.com/youling/ghostfleet/pull/185)、[#186](https://github.com/youling/ghostfleet/pull/186)、[#188](https://github.com/youling/ghostfleet/pull/188) 的[恢复步骤](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/docs/REINSTALL.md)。另对照 [#154](https://github.com/youling/ghostfleet/pull/154) | [原生方式曾恢复一台](https://github.com/youling/ghostfleet/issues/11#issuecomment-7530572832)。产品路径还须按同一 UID、本次启动、当前 `rejoin.id` 逐口取证。丢回执先查原记录。 |
+| 网络与离线安装 | [#181](https://github.com/youling/ghostfleet/pull/181) 进入 main，[#182](https://github.com/youling/ghostfleet/pull/182) 进入 [#159](https://github.com/youling/ghostfleet/pull/159)。[维护回执](https://github.com/youling/ghostfleet/issues/11#issuecomment-7913884372)列出不同验证对象 | [#167](https://github.com/youling/ghostfleet/issues/167) 按[每个上联](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/docs/UPLINKS.md)验证切换。[#177](https://github.com/youling/ghostfleet/issues/177) 在首装与重装实际消费[已验证缓存](K3S_ASSETS.md)。[#179](https://github.com/youling/ghostfleet/issues/179) 在 DHCP 更新后读回 SSH 与集群身份。 |
+| Windows 可以验收哪一部分 | [#171](https://github.com/youling/ghostfleet/issues/171) → [#189](https://github.com/youling/ghostfleet/pull/189) [用户桌面](https://github.com/youling/ghostfleet/blob/b5590d1b2f75ed916afb31e3d87932ed984dac3c/windows/PILOT.md)和[机器维护](https://github.com/youling/ghostfleet/blob/b5590d1b2f75ed916afb31e3d87932ed984dac3c/windows/MANAGED.md) | 分别验证普通用户退出、固定作业原键恢复、可信设备绑定、签名投递、运行版本和回退。桌面成功不能授权机器级任务。 |
+| K3s 和 Runner 如何整合 | [#157](https://github.com/youling/ghostfleet/pull/157) 处理工作负载 DNS。[#169](https://github.com/youling/ghostfleet/pull/169) 处理多池路由，[#187](https://github.com/youling/ghostfleet/pull/187) 处理接单。[两者组合评审](https://github.com/youling/ghostfleet/pull/187#pullrequestreview-6500523744) | [HA 渲染层](https://github.com/youling/ghostfleet/blob/ec9220594d16826207703e0ebbb57043182ba752/runner/arc/ha_pool.py)会设置 `maxRunners = 1`。先解决脚本冲突，再独立验证所有模式在安装和升级时最终为 0/0。按原授权另测目标池开启与排空。 |
 
-**当前最新候选为 RC3，源码接受与隔离证据已有回执；正式签名、首个既有节点迁移和 Stable 尚未完成。** [#11](https://github.com/youling/ghostfleet/issues/11)是唯一产品主线，#3 管架构治理，#36 管标准传输，#64 管准入，#69 管旧资源/attempt 收口。各条原 Work 的 owner 和独立验收继续有效，保留一个现场工头统一对接。
+### 版本与现场依赖图
+
+从左向右读，框内箭头也表示祖先关系。实线表示选定头之间的 Git 祖先关系，中间可省略提交。只列有关路径，省略公共祖先。图不表示 PR 的目标分支、合入顺序或现场放行。源码来源是表中 PR 及下列固定记录，现场依赖见各表最后一列。
+
+```mermaid
+flowchart LR
+  H["#141 → #142 → #143"] --> O["#147 → #148"]
+  O --> Q["#150 quorum"]
+  O --> T["#151 TS 身份"]
+  A["#133 与 #134"] --> S["#135 HOLD"]
+  A --> W["#145 兼容"] --> P["#149 配对"]
+  A --> L["#155 → #159"]
+  L --> R["#183 → #185 → #186"] --> B["#188 Linux 包"]
+  K["#181 维护"] --> M["main 含 #174"]
+  K --> D["#187 接单"]
+  K --> U["#189 Windows"]
+```
+
+- **两处容易误读的关系。** [#155](https://github.com/youling/ghostfleet/pull/155) 的目标分支指向 #135，但 `99d3d726` 不是 `1ff40218` 的祖先。[#189](https://github.com/youling/ghostfleet/pull/189) 也未包含 [#170](https://github.com/youling/ghostfleet/pull/170) → [#172](https://github.com/youling/ghostfleet/pull/172) 的头。[#156](https://github.com/youling/ghostfleet/pull/156) 诊断、[#166](https://github.com/youling/ghostfleet/pull/166) 桌面和 [#173](https://github.com/youling/ghostfleet/pull/173) 基线各自对照 #189 的文件、消费者和回退。#173 与主干的 CI 文件有冲突。相似功能不自动替代原 PR。
+- **不同提交的版本号。** [组合试验 515e5a6](https://github.com/youling/ghostfleet/commit/515e5a6c5ace69843a3114f53a26006e71037880) 的 1.1.6 只指 reporter。它既非 main 也非 #159 的头。[#188](https://github.com/youling/ghostfleet/pull/188) 的 [包版本](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/linux/VERSION) 为 1.1.0，[reporter](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/linux/presence/common.py) 为 1.1.8。安装、运行、配置、上报分别读回，不按两个版本的大小推断升降级。
+- **复跑语义发生变化。** [#159 的实测](https://github.com/youling/ghostfleet/issues/163#issuecomment-7746373045)验证同源、安装完整、定时器正常且 180 秒内上报成功时只读返回 `GF_ENROLL_UNCHANGED` / 0。[#183](https://github.com/youling/ghostfleet/pull/183) 至 [#188 合同](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/api/README.md) 将本机阶段完成改为 `GF_ENROLL_PARTIAL` / 3，并可能补齐更新器。3 应转控制端核验，1 表示入口失败。不得自动重领短码。用同一健康样本与缺更新器样本对比写入、退出码和旧调用者处理，再裁决兼容方式。
+
+### 现场下一步与证据边界
+
+| 验收范围 | 可复用的证据 | 还缺什么 |
+| --- | --- | --- |
+| 0.3.0 渠道与迁移 | [RC3 隔离签名、定时拉取及无变化复跑](https://github.com/youling/ghostfleet/issues/11#issuecomment-7226796703)，[兼容 Worker 与组合复核](https://github.com/youling/ghostfleet/issues/11#issuecomment-7260841368) | 授权渠道、固定制品、真实限流恢复、同一 DO 与 UID 的单写者切换、救援、回退和消费者读回。#145 与 #147 分别固定源码联测。 |
+| 配置管理 | [#147 一台机器的受限灰度](https://github.com/youling/ghostfleet/issues/11#issuecomment-7241582176)覆盖普通账户合成文件、锁、幂等、独立读回和回退 | [投影](https://github.com/youling/ghostfleet/blob/59c89ececcb5f86a5b55fcc16e3d9dd14c87d169/config/management/README.md)与发行包分别核对。该试验不覆盖系统管理、其它机器或正式发行。 |
+| 原生传输与身份 | [#36](https://github.com/youling/ghostfleet/issues/36) 八条路径各有 64 KB SFTP 往返回执。[#64](https://github.com/youling/ghostfleet/issues/64) 留有历史 A09 失败记录 | 大文件、目录、权限和续传分别测试。按**现行**策略核对来源、账户和允许或拒绝的预期。管理员消费、撤销和恢复单独验证。[#69](https://github.com/youling/ghostfleet/issues/69) 只追原 attempt 和资源归属。 |
+| 集群 | [#148](https://github.com/youling/ghostfleet/pull/148) 读观测，[#150](https://github.com/youling/ghostfleet/pull/150) 增加控制面证据，[#151](https://github.com/youling/ghostfleet/pull/151) 绑定网络身份。[隔离来宾](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218509279)有工作负载回执 | 分开核对节点启动、Lease 推进、投票成员与多数、实际负载和恢复。公用产品可不接 K3s。缺少某项证据仅影响依赖它的判断。 |
+
+### 0.3.0 RC3 固定来源
+
+[统一安装合同](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218722415)与[架构复核](https://github.com/youling/ghostfleet/pull/143#pullrequestreview-6091711303)限定以下范围。候选仍按原渠道授权，冻结字节不随导航改写。
 
 | 分支角色 | 精确来源 | 状态与恢复方式 |
 | --- | --- | --- |
-| 主干 v1 基线 | `d24138597fea41c74400f741ddd9634b40d8a7e8` | 已合入的旧实现；本次主干文档整理不把 nextgen 源码合入，也不证明现役版本。 |
 | RC1 审计基线 | [#141](https://github.com/youling/ghostfleet/pull/141) · `943ad828e09c58b85fa095361018fd97722913c6` | 冻结源码与原审计材料，Draft。 |
 | RC2 返修基线 | [#142](https://github.com/youling/ghostfleet/pull/142) · `99f33081b5af806da0032a8f91466443e8eb3535` | RC1 的后继，源码候选已接受，Draft；原制品不可覆盖。 |
 | RC3 统一安装器 | [#143](https://github.com/youling/ghostfleet/pull/143) · `4b2a039dc6bce169d8b00ecd34736017df1732db` | RC2 的后继，`0.3.0~rc3`，Draft；[工头隔离回执](https://github.com/youling/ghostfleet/issues/11#issuecomment-7219492224)与[架构复核](https://github.com/youling/ghostfleet/pull/143#pullrequestreview-6091711303)分别说明证据。 |
 | 旧纳管集成线 | [#135](https://github.com/youling/ghostfleet/pull/135) · `99d3d72655e405da60038c3514e50057c6f7c4e5` | HOLD，与 RC3 分叉；未被新版包含或宣布替代。 |
 | 研究资料 | [#140](https://github.com/youling/ghostfleet/pull/140) · `b8d4a38edb7440a7331d4ddd9e9994848251300a` | 设计输入，不是独立待部署版本。 |
 
-当前可执行源码与操作指针：[统一安装器](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/host/install.py)、[profile schema](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/install-profile.schema.json)、[操作手册](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/OPERATIONS.md)、[候选架构](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/ARCHITECTURE.md)。固定候选中的 `docs/nextgen/CURRENT.md` 仍是 R0–R6 / RC1 时期的恢复说明；本节与 #11 的更新回执提供后继导航，不改冻结发行字节。
-
-### 版本与现场依赖图
-
-图源为上表与[集成交付裁决](https://github.com/youling/ghostfleet/issues/11#issuecomment-7217955618)。版本之间的实线是 Git 祖先关系；现场框的实线是该动作自身的必要依赖；虚线是尚待原 owner 验收的工作。无一表示已经发布。实际消费者的准备与独立试验可并行，不要求等待全部源码线或无关现场项。
-
-```mermaid
-flowchart TD
-  Base["主干源码基线 d241385"] --> RC1["RC1 #141 / 冻结"]
-  Base --> Old["旧纳管 #135 / HOLD"]
-  RC1 --> RC2["RC2 #142 / 冻结"]
-  RC2 --> RC3["RC3 #143 / 当前候选"]
-  RC3 --> Source["源码接受与有界隔离证据"]
-  Source -. "待实际签名与分发" .-> Channel["获准签名渠道与固定制品"]
-  Channel --> Migration["既有节点同 UID 迁移"]
-  Source -. "独立准备与原授权" .-> Consumer["Root、TS、K3s 实际消费"]
-  Migration --> Release["本实例集成上线裁决"]
-  Consumer --> Release
-```
-
-相对上一阶段，本次恢复入口从 RC1 提升到 RC3，增加统一安装器和版本化 profile 的证据；没有改变主干运行代码、正式签名、实例身份或权限。公共 K3s 仍可选，本实例的集成交付范围则包含 K3s；两者不互相替代。
-
-### 现场下一步与证据边界
-
-| 原工作线 | 已有证据 | 仍需完成的具体交付 |
-| --- | --- | --- |
-| 可信发行 | RC3 两环境首装/接管与最终 CI；原 RC1 灰度的签名/Pull/no-op 历史回执 | 以最终 RC3 制品重新核对批准对象、信任根、渠道、期限与回退；真实 429/恢复、签名发布、定时 Pull、版本/no-op/失败保护。旧 RC2 授权描述不自动覆盖 RC3。 |
-| 既有节点迁移 | 统一入口保留身份的隔离试验；真实节点 intake 由原 owner 持有 | 同源兼容控制面、同一 DO/UID/凭据、受信 profile、唯一写者、独立 SSH 救援及迁移后真实消费者读回。 |
-| Root | 原 owner 持有普通消费者与既有审批链证据 | 当前有效的有界授权、真实连续管理员消费及撤销/到期证据；公共安装器不实现或签发它。 |
-| TS / CF | 原路径的有界连接证据 | #64 完整现行策略/Controller 身份、正控与反向/横向拒绝、备用路径和恢复。旧 A09 FAIL 不被源码改写；它只阻断依赖未证实隔离的动作。 |
-| K3s | [工作站隔离双来宾回执](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218509279)已覆盖调度、真实 API、日志/RBAC、重启和撤销 | 目标实例的获准存储/资源、固定制品、实际工作负载和恢复读回；工作站试验不等于目标节点已安装。 |
-
-已有独立测试与隔离回执按版本/范围复用，不重复整套审计。原工头应先完成可在当前权限内准备的 profile、发布和回退材料，再由原正式机制处理确需的新批准；不能让未指定的所有者输入变成无限期“等 owner”占位。凭据、完整策略和实例拓扑留私有来源。
+RC3 可执行源码与操作指针：[统一安装器](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/host/install.py)、[profile schema](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/install-profile.schema.json)、[操作手册](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/OPERATIONS.md)、[候选架构](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/ARCHITECTURE.md)。固定候选中的 `docs/nextgen/CURRENT.md` 仍是 R0–R6 / RC1 时期的恢复说明；本节与 #11 的更新回执提供后继导航，不改冻结发行字节。
 
 ### 旧线替代对账
 
@@ -74,9 +76,25 @@ flowchart TD
 
 ### Current recovery summary
 
-RC3 `4b2a039dc6bce169d8b00ecd34736017df1732db` is the current candidate. RC1 → RC2 → RC3 is Git ancestry, not a merged or deployed release sequence. #135 is a separate HOLD lineage; #140 is research input. The pinned candidate's CURRENT page still describes the earlier RC1 stage, so resume through #11 and this dated navigation.
+Start with the capability table and #11. Solid arrows show selected Git ancestors as of 2026-12-25. Check the exact commits again when the base, candidate or contract changes. #181 landed on main, #182 on #159. #174 pins Runner 2.339.1. The main template still allows two runners. Reconcile #169's HA override before relying on #187's zero-capacity installation. Verify final objects independently on both install and upgrade.
 
-Source and bounded isolated evidence are accepted. Actual RC3 signing/channel approval, canary Pull, same-UID migration, Root/TS/K3s consumer evidence and Stable promotion remain with their existing owners. Reuse completed tests; prepare concrete profile/release/rollback inputs before requesting any genuinely missing authorization. The old-line table records source mappings and unresolved consumers, not feature-equivalence or retirement acceptance.
+On a healthy host #159 returns 0 without a write. #183 through #188 can repair an updater and return 3 after the host stage. Check the original UID on the controller before retrying. Test existing callers against both cases. Reconcile device, boot, each access route, service version and advancing Lease independently. Confirm voting membership separately. Check #188's package (1.1.0) and reporter (1.1.8) independently. On Windows, user desktop results and machine maintenance require separate evidence.
+
+RC3 has isolated signing and timer evidence. #147 has a bounded single-host file trial. Release approval, recovery, controller migration and real consumer acceptance remain separate. Retain #135 and the old sources until their consumers, outstanding checks and rollback paths are accounted for. The original plan below predates the #147 trial.
+
+## 0.3.0 之后的配置管理规划 / Post-0.3.0 configuration-management plan
+
+Human 已同意纳入 Ansible 配置管理方向，暂以 0.4.0 为规划目标。范围、责任与验证以 [#11 规划记录](https://github.com/youling/ghostfleet/issues/11#issuecomment-7227108988)为准。该路线独立于 0.3.0 的发布、迁移和现场验收。
+
+- **配置与执行。** 获准控制端按需运行固定版本的 Ansible，复用已有 Profiles 和身份校验。实例 owner 维护实际清单、配置和授权。候选通用接缝沿用现有 UID、SSH 信任和结果读回。GhostFleet 继续负责自有安装和签名更新，每项受管配置由一个明确的 owner 写入。
+- **首轮验证。** 先在可丢弃的原生 Debian 与 WSL Debian 上验证公共用户态基线及平台适配。Windows 保留原生应用、硬件、构建和调试。WSL 使用 Linux 文件系统承载工作树与热缓存，按权限明确的本机交换目录交接输入和产物。远端制品传输继续沿 [#36](https://github.com/youling/ghostfleet/issues/36)。
+- **验收。** 核对目标后生成差异计划，经授权对单目标执行并读回实际状态，再复跑验证零差异和故障恢复。Windows 原生自动化、WSL 纳管和生产推广各自需要适用的实测证据。
+
+The Human approved planning for Ansible-based configuration management, with 0.4.0 as the working target. [The decision and validation scope in #11](https://github.com/youling/ghostfleet/issues/11#issuecomment-7227108988) govern this work. The 0.3.0 release, migration and field acceptance proceed independently.
+
+- **Configuration and execution.** An authorized controller runs a pinned Ansible version on demand and reuses existing profiles and target verification. Deployment owners retain the actual inventory, configuration and authorization. Candidate product integration reuses existing node UIDs, SSH trust and result readback. GhostFleet owns its installer and signed updates. Each managed configuration resource has a single writer.
+- **Initial validation.** Prove the common userspace baseline and platform adaptations on disposable native Debian and WSL Debian. Windows keeps native apps, hardware access, builds and debugging. WSL keeps active worktrees and caches on its Linux filesystem and uses scoped local directories to exchange inputs and outputs. Remote artifact transport follows [#36](https://github.com/youling/ghostfleet/issues/36).
+- **Acceptance.** Verify the target, plan the changes, apply to a single authorized target and read back actual state. Confirm a no-change rerun and test recovery. Windows native automation, WSL enrollment and production rollout each require applicable field evidence.
 
 ## 主干 v1 交付说明
 

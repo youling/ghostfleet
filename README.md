@@ -21,16 +21,16 @@ flowchart TD
 
 ## 当前候选与恢复入口
 
-**2026-11-28 核对：0.3.0 RC3 已有源码接受和有界隔离验收，尚未正式上线。** 当前候选是 [Draft #143](https://github.com/youling/ghostfleet/pull/143) 的 `4b2a039dc6bce169d8b00ecd34736017df1732db`；[架构评审](https://github.com/youling/ghostfleet/pull/143#pullrequestreview-6091711303)明确区分本轮复验、既有 VM 回执与未完成的现场事项。
+**先按能力选择[源码和验收记录](docs/DELIVERY.md)。** 2026-12-25 核对，主干包含 [#181](https://github.com/youling/ghostfleet/pull/181) 的 Linux 维护改动和 [#174](https://github.com/youling/ghostfleet/pull/174) 的 Runner 镜像更新。首次纳管 [#159](https://github.com/youling/ghostfleet/pull/159)、重装和 Linux 单包 [#188](https://github.com/youling/ghostfleet/pull/188)、Windows [#189](https://github.com/youling/ghostfleet/pull/189)、接单控制 [#187](https://github.com/youling/ghostfleet/pull/187) 分别在评审。[#143](https://github.com/youling/ghostfleet/pull/143) 固定了 0.3.0 RC3 的安装器。部署和实际可用范围回到 [#11](https://github.com/youling/ghostfleet/issues/11) 核对。
 
 | 入口 | 适用范围 |
 | --- | --- |
-| [阶段交付与版本图](docs/DELIVERY.md) | 当前 RC3、叠加 PR、旧线保留、发行与现场下一步；恢复时先核对 #11 最新回执。 |
+| [阶段交付与版本图](docs/DELIVERY.md) | 按能力查 PR 祖先、未合入的接口与验收缺口，区分主干和组合试验。 |
 | [RC3 操作手册](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/OPERATIONS.md) | 固定候选的统一安装、同 UID 接管、升级、修复、签名 APT 更新与恢复。 |
 | [RC3 profile schema](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/install-profile.schema.json) | `ghostfleet-install/v1`；实例值与凭据由 owner 交付。 |
 | [主干 v1 运维](docs/PRESENCE.md) | 当前主干保留的旧实现与兼容路径；不把候选目录或安装步骤当成已经合入。 |
 
-统一安装器首发支持 **Debian 13 amd64 + systemd**。同一入口覆盖 GhostFleet 自有组件的首装、接管、覆盖升级、重复执行和修复；TS/CF 当前只读观察，K3s Server/Agent 可由外部管理并观察，获准的专用 K3s Agent 可准备或启动。arm64 reporter 可构建，统一安装器的 arm64 运行未支持。完整边界见[产品范围](PRODUCT.md)和[候选责任图](docs/ARCHITECTURE.md#候选组件责任图)。
+RC3 统一安装器首发支持 **Debian 13 amd64 + systemd**。同一入口覆盖 GhostFleet 自有组件的首装、接管、覆盖升级、重复执行和修复；TS/CF 当前只读观察，K3s Server/Agent 可由外部管理并观察，获准的专用 K3s Agent 可准备或启动。arm64 reporter 可构建，统一安装器的 arm64 运行未支持。完整边界见[产品范围](PRODUCT.md)和[候选责任图](docs/ARCHITECTURE.md#候选组件责任图)。
 
 实际签名渠道、既有节点迁移、Root、TS 隔离与 K3s 消费分别按原 owner 的现场证据判断。本次实例交付要求包含 TS 和 K3s；公共产品继续支持无 K3s 节点。版本、心跳、网络准入、SSH 认证、Kubernetes RBAC 与 OS 权限分别核验。
 
@@ -65,7 +65,7 @@ npm run test:live
 
 [K3s HA recovery](k3s/ha/README.md#english) covers existing-member restart, peer isolation and scheduling checks.
 
-As checked on 2026-11-28, the latest candidate is Draft #143 at `4b2a039dc6bce169d8b00ecd34736017df1732db`, version `0.3.0~rc3`. It has bounded source/isolated acceptance, not a completed live release. [DELIVERY](docs/DELIVERY.md) links the exact operations guide, PR lineage and remaining owner-specific evidence. Main still contains the v1 implementation; the development commands above apply to that baseline. Follow the pinned candidate guide when building or testing RC3.
+Start with [delivery and evidence](docs/DELIVERY.md). As of 2026-12-25, main includes [#181](https://github.com/youling/ghostfleet/pull/181) and [#174](https://github.com/youling/ghostfleet/pull/174). First use ([#159](https://github.com/youling/ghostfleet/pull/159)), Linux recovery and packaging ([#188](https://github.com/youling/ghostfleet/pull/188)), Windows ([#189](https://github.com/youling/ghostfleet/pull/189)) and Runner admission ([#187](https://github.com/youling/ghostfleet/pull/187)) have separate review paths. Use [#143](https://github.com/youling/ghostfleet/pull/143) for the pinned RC3 installer. Check [#11](https://github.com/youling/ghostfleet/issues/11) for the scope of each field receipt.
 
 The RC3 installer supports Debian 13 amd64/systemd and its own installation, adoption, upgrade and repair lifecycle. TS/CF modes are read-only observations. External K3s Server/Agent observation and explicitly approved dedicated Agent preparation/start are supported; automatic Server installation and arm64 installer execution are not. Network, OS and cluster authority remain separate. This instance's integrated delivery includes TS and K3s, while the public product retains a non-K3s path.
 
