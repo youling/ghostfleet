@@ -9,7 +9,9 @@ function New-WindowsOffer {
     foreach ($name in 'Invoke-InDesktop.ps1','Read-DesktopExit.ps1','Test-Session.ps1',
         'baseline/WindowsBaseline.psm1','baseline/Read-FleetSecurity.ps1','baseline/events.xml',
         'fixed_job/adapter.py','fixed_job/desktop_cli.py','fixed_job/fixed.py','fixed_job/job_tree.py') {
-        $member=[IO.File]::ReadAllBytes((Join-Path $Root $name))
+        $utf8=[Text.UTF8Encoding]::new($false,$true)
+        $member=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes((Join-Path $Root $name))).Replace(
+            [Environment]::NewLine,([char]10).ToString()).Replace(([char]13).ToString()+[char]10,([char]10).ToString()))
         $files[$name]=[Convert]::ToBase64String($member)
         $manifest[$name]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($member)).ToLowerInvariant()
     }

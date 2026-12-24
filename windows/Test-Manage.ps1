@@ -77,19 +77,32 @@ try {
     $baseArgs.Desktop=$false
     New-WindowsOffer @baseArgs | Set-Content $inbox
     $lock=[IO.File]::Open("$dataDir\state\update.lock",'Open','ReadWrite','None')
-    try { Reject { & $guard -Action Poll } '.*' } finally { $lock.Dispose() }
+    try { Reject { & $guard -Action Poll } 'update\.lock' } finally { $lock.Dispose() }
     if ($Hosted) {
         $last=(Get-ScheduledTaskInfo -TaskName $task).LastRunTime
-        Start-ScheduledTask -TaskName $task
-        for ($i=0;$i -lt 45;$i++) {
+        for ($i=0;$i -lt 120;$i++) {
             Start-Sleep 1
             $info=Get-ScheduledTaskInfo -TaskName $task
             if ($info.LastRunTime -gt $last -and (Get-ScheduledTask -TaskName $task).State -eq 'Ready') { break }
         }
         Assert-Test ($info.LastTaskResult -eq 0 -and $info.LastRunTime -gt $last) "SCHEDULED_$($info.LastTaskResult)"
+        Write-Output 'WINDOWS_TIMER_NATURAL_OK'
         $result=& $guard -Action Status | ConvertFrom-Json
     } else { $result=& $guard -Action Poll | ConvertFrom-Json }
     Assert-Test ($result.version -eq '1.1.0' -and !$result.desktop -and $result.timeout -eq 55) 'UPGRADE'
+    if ($Hosted) {
+        Disable-ScheduledTask -TaskName $task | Out-Null
+        $repair=& $scriptPath @enroll | ConvertFrom-Json
+        Assert-Test ($repair.outcome -eq 'UNCHANGED' -and (Get-ScheduledTask -TaskName $task).Settings.Enabled) 'TASK_REPAIR'
+    }
+    $baseArgs.Revision=3
+    $baseArgs.Timeout=75
+    New-WindowsOffer @baseArgs | Set-Content $inbox
+    $changed=& $scriptPath @enroll | ConvertFrom-Json
+    Assert-Test ($changed.bundle -ceq $result.bundle -and $changed.timeout -eq 75) 'CONFIG_ONLY'
+    $null=Remove-Item -LiteralPath "$programDir\releases\$($changed.generation)\Test-Session.ps1"
+    $restore=& $guard -Action Poll | ConvertFrom-Json
+    Assert-Test ($restore.outcome -eq 'ACTIVATED') 'MISSING_FILE'
     Copy-Item $offer $inbox -Force
     Reject { & $scriptPath @enroll } 'ROLLBACK_DENIED'
     Assert-Test ((Get-FileHash $path).Hash -eq (Get-FileHash "$dataDir\identity\owner.json").Hash) 'IDENTITY'
