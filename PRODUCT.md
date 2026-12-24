@@ -2,7 +2,7 @@
 
 ## 中文
 
-GhostFleet 以原生远控、稳定节点身份、轻量状态和可重复安装交付多节点能力。[#11](https://github.com/youling/ghostfleet/issues/11) 持有当前目标与接受结论；[ADR004](docs/adr/004-lightweight-enrollment-presence.md) 描述主干 v1 基座，0.3.0 候选的固定入口见 [DELIVERY](docs/DELIVERY.md)。下列 v1 能力与后续候选分别适用。
+GhostFleet 以原生远控、稳定节点身份、轻量状态和可重复安装交付多节点能力。[#11](https://github.com/youling/ghostfleet/issues/11) 持有当前目标与接受结论；[ADR004](docs/adr/004-lightweight-enrollment-presence.md) 描述主干 v1 基座，按能力选择主干、候选与现场回执的入口见 [DELIVERY](docs/DELIVERY.md)。下列 v1 能力与后续候选分别适用。
 
 传输由 OpenSSH、Cloudflare Tunnel、Tailscale 承担。管理账户通过 SSH 认证后拥有该 OS 账户本来的权限；不逐条审批、解析、过滤或重放命令。root 专用公钥策略不改变普通用户原有认证。
 
@@ -14,7 +14,7 @@ GhostFleet 以原生远控、稳定节点身份、轻量状态和可重复安装
 
 ### 0.3.0 候选：统一安装与分项能力
 
-[统一安装合同](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218722415)要求同一受审入口与版本化 profile 覆盖首装、同 UID 接管、覆盖升级、重复执行、owned repair 和中断恢复。当前 [RC3](https://github.com/youling/ghostfleet/pull/143) 的实际范围如下；隔离验收不表示已经正式签名或迁移真实节点。
+[统一安装合同](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218722415)要求同一受审入口与版本化 profile 覆盖首装、同 UID 接管、覆盖升级、重复执行、owned repair 和中断恢复。[RC3](https://github.com/youling/ghostfleet/pull/143) 的实际范围如下；隔离验收不表示已经正式签名或迁移真实节点。
 
 | 组件 | 当前候选能力与边界 |
 | --- | --- |
@@ -25,6 +25,10 @@ GhostFleet 以原生远控、稳定节点身份、轻量状态和可重复安装
 | 平台 | arm64 reporter 可构建，但统一安装器不支持 arm64 运行；兼容设备仍须自己的只读探测与 owner 授权。 |
 
 首个既有节点的迁移按[同 UID 方向](https://github.com/youling/ghostfleet/issues/11#issuecomment-7211586141)验收；隔离 VM 已用于受控验证。本次实例[集成交付](https://github.com/youling/ghostfleet/issues/11#issuecomment-7217955618)包含 TS 与 K3s，公共产品仍支持无 K3s 节点。主机硬件、网络位置、Fleet 角色与 Kubernetes 角色分别描述。
+
+### 首次纳管与恢复
+
+[#158](https://github.com/youling/ghostfleet/issues/158) 的首装目标是从面板选择身份与组件，并对每项能力给出可用性证据。[#184](https://github.com/youling/ghostfleet/issues/184) 的重装目标是找回原 UID、核验新启动与原管理入口。[#171](https://github.com/youling/ghostfleet/issues/171) 分开验收用户桌面、固定作业和机器维护。可选 [Runner](runner/README.md) 由 GitHub 分配任务、K3s 调度 Pod。节点上线不能替代接单授权。[按能力查交付](docs/DELIVERY.md)。
 
 ### Controller、Managed 与历史目标
 
@@ -43,5 +47,7 @@ The panel owns only Operator/Read login, one-time registration tickets, stable n
 Presence is distinct from lifecycle and inbound reachability. Source tests, isolated runtime validation, independent review, production system installation and actual release require their respective evidence. Private domains, devices, credentials and rollout remain instance-owned. See ADR004 for main's v1 baseline.
 
 The 0.3.0 RC3 candidate adds one reviewed installer/profile for Debian 13 amd64/systemd installation, same-UID adoption, upgrade, no-op and owned repair. Signed APT updates the reporter; trust and bootstrap/profile changes retain their independent delivery path. TS/CF modes only observe native state. K3s remains optional: observe an external Server/Agent or prepare/start an explicitly approved dedicated Agent. The installer does not install a Server or run on arm64.
+
+First enrollment selects identity and components. Recovery reconciles the original UID, new boot and each management route. Windows desktop work, machine maintenance and optional Runner admission each need their own evidence. See [delivery](docs/DELIVERY.md) for the implementation status.
 
 Multiple independently authorized Controllers are a current product direction; the old single-Controller/VPS-only choice in ADR007 is historical instance scope. The current existing-node migration and isolated VM evidence do not prove full-managed/Root or production acceptance. This instance requires integrated TS/K3s delivery, while the public product retains non-K3s support. Old #135 remains HOLD and is not an ancestor of RC3; consumers and rollback dependencies must be reconciled before retirement.

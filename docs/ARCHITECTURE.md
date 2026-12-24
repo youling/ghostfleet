@@ -1,6 +1,6 @@
 # 架构 / Architecture
 
-本页是 `DERIVED` 架构导航，核对日期 **2026-11-28**。主干 v1 语义归 [ADR004](adr/004-lightweight-enrollment-presence.md)，0.3.0 候选归 [#11 当前合同](https://github.com/youling/ghostfleet/issues/11#issuecomment-7218722415)与[固定 RC3 架构](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/ARCHITECTURE.md)。两者分别说明，具体部署与分项验收回到 #11 原回执。旧图和历史实例安排保留在 Git/ADR 历史，不从图推定当前权限或上线。
+本页是 `DERIVED` 架构导航，2026-12-25 核对。主干 v1 语义归 [ADR004](adr/004-lightweight-enrollment-presence.md)。[交付表](DELIVERY.md)列出每条候选的固定源码和适用证据。[#11](https://github.com/youling/ghostfleet/issues/11) 持有现行产品裁决。接口、提交或原始合同变化时重新核对对应图。
 
 ## 主干 v1 责任域
 
@@ -44,30 +44,48 @@ The reporter is scheduled, one-shot, and command-free. A service result of `not_
 [DELIVERY](DELIVERY.md) diagrams the delivery dependencies: source integration, instance package/two origins, first-node system installation and browser first use, then second-node replication. Native CF acceptance can proceed independently under existing authority. The diagram describes dependencies; #11 owns current status and ADR004 continues to own component boundaries.
 
 
+## 重装后怎么验收
+
+[#184](https://github.com/youling/ghostfleet/issues/184) 的问题是心跳已恢复，管理入口却还在认旧主机。依据 [#188 恢复步骤](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/docs/REINSTALL.md)和[逐上联核验](https://github.com/youling/ghostfleet/blob/578223232182a08d2af3288b7edd33e748324b43/docs/UPLINKS.md)，先查原节点，按其原有角色选择分支。实线为原身份的核对步骤，虚线为适用时独立取证的分支。图描述候选验收方法。
+
+```mermaid
+flowchart TD
+  U["原 UID 和入口清单"] --> B["设备、启动与 rejoin.id"]
+  B --> R["同代心跳"]
+  B -.-> N["逐口核验"]
+  N --> S["指纹与新会话"]
+  B -.-> P["签名更新"]
+  P --> V["安装、运行、回退"]
+  B -.-> K["Node 与 Lease"]
+  K -. "原投票成员" .-> Q["成员与多数"]
+```
+
+每条路径重建会话，对照主机指纹和实际账户。在原集群核对 Node 与持续推进的 Lease，投票成员还要验证追平和多数。确认换代后，旧回执留作历史。某口未证实就标记该口待验。身份冲突时停用受影响的连接并经独立入口核实。若投递结果未知，先查原记录。保留其它已核验路径的证据。[首装复跑退出码](DELIVERY.md#版本与现场依赖图)单独处理。
+
+After reinstall, check the original UID, device, boot and current rejoin generation. Solid edges show checks. Dotted edges select applicable branches. A new heartbeat leaves each incoming route, running version and cluster role to be verified independently. Hold a conflicting connection and reconcile the original result before any retry. Preserve the evidence for other paths.
+
 ## 候选组件责任图
 
 **阅读任务：RC3 的安装、更新、状态和外部权限分别由谁承担。** 图源在本节，来源为 exact `4b2a039dc6bce169d8b00ecd34736017df1732db` 的 [install.py](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/host/install.py)、[操作手册](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/OPERATIONS.md)和[架构评审](https://github.com/youling/ghostfleet/pull/143#pullrequestreview-6091711303)。实线为候选代码接口，虚线为明确获准的可选能力；两种线都不表示已在生产部署。
 
 ```mermaid
 flowchart TD
-  Operator["实例 Operator 与受审 profile"] --> Installer["统一 install.py"]
-  Signer["实例签名与分发渠道"] --> APT["独立 APT 更新器"]
+  Operator["操作员与 profile"] --> Installer["install.py"]
+  Signer["实例签名渠道"] --> APT["APT 更新"]
   Installer --> APT
-  Installer --> Identity["同 UID 纳管或接管"]
-  Installer --> Units["自有文件与 systemd 单元"]
-  Units --> Reporter["单次 reporter"]
+  Installer --> Identity["同 UID 接管或首装"]
+  Installer --> Units["自有单元"]
+  Units --> Reporter["单次上报"]
   APT --> Reporter
   Identity --> Node["Node API"]
   Reporter --> Node
   Panel["Panel API"] --> DO["既有 DO 单一写者"]
   Node --> DO
-  Installer -. "获准的 prepare/start" .-> Agent["专用 K3s Agent"]
-  Owner["网络、OS 与集群 owner"] --> Native["原生服务与权限"]
-  Observer["可信观测身份"] --> Native
-  Observer --> Panel
+  Installer -. "单独获准" .-> Agent["专用 K3s Agent"]
+  Observer["可信观测者"] --> Panel
 ```
 
-相对 v1，本阶段增加统一安装入口、版本化 profile、独立签名更新与可选 Agent 接缝；既有 `node_uid`、reporting 凭据和 DO 存储身份保持连续。周期更新只更新 reporter，bootstrap/profile 与信任变化仍经各自受信交付。安装器的 TS/CF `observe` 不安装 Provider，`external` K3s 不接管第三方服务，专用 Agent 的本地准备也不自行签发入群权限。
+网络、OS 和集群的原生权限由下表列出的各方独立管理。相对 v1，本阶段增加统一安装入口、版本化 profile、独立签名更新与可选 Agent 接缝；既有 `node_uid`、reporting 凭据和 DO 存储身份保持连续。周期更新只更新 reporter，bootstrap/profile 与信任变化仍经各自受信交付。安装器的 TS/CF `observe` 不安装 Provider，`external` K3s 不接管第三方服务，专用 Agent 的本地准备也不自行签发入群权限。
 
 | 边界 | canonical owner 与实际接口 |
 | --- | --- |
@@ -83,10 +101,10 @@ flowchart TD
 
 [ADR007](adr/007-fully-managed-lower-node-enrollment.md)保留全自动纳管目标及早期实例安排。[旧 FULLY_MANAGED 图](https://github.com/youling/ghostfleet/blob/d24138597fea41c74400f741ddd9634b40d8a7e8/docs/ARCHITECTURE.md)是目标流程，不是已实现的所有者或生产状态。其单 Controller、特定 VPS 首验和排除 VM 的安排已由后发[多 Controller](https://github.com/youling/ghostfleet/issues/11#issuecomment-7213963670)与[既有节点迁移](https://github.com/youling/ghostfleet/issues/11#issuecomment-7211586141)裁决限定为历史范围。
 
-当前安装器支持 Debian 13 amd64/systemd；TS/CF 只读观察、K3s Server 外部管理、专用 Agent 有界准备/启动。Root、网络隔离、实际消费者和正式签名仍分别待现场证据；[版本与交付图](DELIVERY.md)列出原工作线。原生 SSH 救援独立于面板和 K3s。
+RC3 安装器支持 Debian 13 amd64/systemd；TS/CF 只读观察、K3s Server 外部管理、专用 Agent 有界准备/启动。Root、网络隔离、实际消费者和正式签名仍分别待现场证据；[版本与交付图](DELIVERY.md)列出原工作线。原生 SSH 救援独立于面板和 K3s。
 
 ### Candidate summary
 
-The RC3 diagram is derived from the pinned candidate and review, checked on 2026-11-28. Solid edges describe candidate interfaces, not production deployment; the optional edge requires explicit native Agent approval. The installer owns its files and profile, signed APT owns reporter delivery, and the existing DO remains the registration/evidence writer. TS/CF observation does not configure providers, and external K3s observation does not install a Server. Network, OS, cluster and private consumer authority remain separate.
+The RC3 diagram retains the scope of the pinned November candidate and review. Solid edges describe candidate interfaces, not production deployment; the optional edge requires explicit native Agent approval. The installer owns its files and profile, signed APT owns reporter delivery, and the existing DO remains the registration/evidence writer. TS/CF observation does not configure providers, and external K3s observation does not install a Server. Network, OS, cluster and private consumer authority remain separate.
 
 Multiple independently authorized Controllers supersede the old universal reading of a single-Controller instance. Retain the ADR007 historical source and follow current #11 decisions for existing-node migration and isolated VM work. Source and isolated acceptance do not establish a live Root/TS/K3s release.
