@@ -23,7 +23,7 @@ function Verify-Device($P,$Repair) { if ($P.device -ne ('a'*64)) { throw 'WRONG_
 '@
 if (!$Hosted) {
     $fixture+=([Environment]::NewLine+@'
-function Verify-Tree($Path) { if (!(Test-Path -LiteralPath $Path)) { throw 'ABSENT' } }
+function Verify-Tree($Path) { $null=Get-Item -LiteralPath $Path }
 function Ensure-Tree($Path) { [void][IO.Directory]::CreateDirectory($Path) }
 function Ensure-Task {}
 '@)
@@ -75,6 +75,17 @@ try {
     $baseArgs.Revision=2
     $baseArgs.Version='1.1.0'
     $baseArgs.Desktop=$false
+    $candidate=Join-Path $root 'next'
+    foreach ($sub in 'baseline','fixed_job') { [void][IO.Directory]::CreateDirectory("$candidate\$sub") }
+    foreach ($member in 'Invoke-InDesktop.ps1','Read-DesktopExit.ps1','Test-Session.ps1',
+        'baseline/WindowsBaseline.psm1','baseline/Read-FleetSecurity.ps1','baseline/events.xml',
+        'fixed_job/adapter.py','fixed_job/desktop_cli.py','fixed_job/fixed.py','fixed_job/job_tree.py') {
+        Copy-Item -LiteralPath "$original\$member" -Destination "$candidate\$member"
+    }
+    Add-Content -LiteralPath "$candidate\Test-Session.ps1" -Value '# synthetic release 2'
+    $baseArgs.Root=$candidate
+    $baseArgs.PackageSha256=New-WindowsOffer -Root $candidate
+    Assert-Test ($baseArgs.PackageSha256 -cne $package) 'CHANGED_BYTES'
     New-WindowsOffer @baseArgs | Set-Content $inbox
     $lock=[IO.File]::Open("$dataDir\state\update.lock",'Open','ReadWrite','None')
     try { Reject { & $guard -Action Poll } 'update\.lock' } finally { $lock.Dispose() }
@@ -89,7 +100,8 @@ try {
         Write-Output 'WINDOWS_TIMER_NATURAL_OK'
         $result=& $guard -Action Status | ConvertFrom-Json
     } else { $result=& $guard -Action Poll | ConvertFrom-Json }
-    Assert-Test ($result.version -eq '1.1.0' -and !$result.desktop -and $result.timeout -eq 55) 'UPGRADE'
+    Assert-Test ($result.version -eq '1.1.0' -and !$result.desktop -and $result.timeout -eq 55 -and
+        $result.bundle -ceq $baseArgs.PackageSha256) 'UPGRADE'
     if ($Hosted) {
         Disable-ScheduledTask -TaskName $task | Out-Null
         $repair=& $scriptPath @enroll | ConvertFrom-Json
@@ -103,6 +115,18 @@ try {
     $null=Remove-Item -LiteralPath "$programDir\releases\$($changed.generation)\Test-Session.ps1"
     $restore=& $guard -Action Poll | ConvertFrom-Json
     Assert-Test ($restore.outcome -eq 'ACTIVATED') 'MISSING_FILE'
+    Rename-Item -LiteralPath "$programDir\releases\$($restore.generation)\baseline" -NewName 'missing'
+    $again=& $scriptPath @enroll | ConvertFrom-Json
+    Assert-Test ($again.outcome -eq 'ACTIVATED') 'MISSING_DIRECTORY'
+    $baseArgs.Revision=4
+    New-WindowsOffer @baseArgs | Set-Content $inbox
+    $fault=Join-Path $root 'expiry.ps1'
+    $source.Replace('Verify-Device $P $false','$Next.body.expires=0') | Set-Content $fault
+    Reject { & $fault @enroll } 'EXPIRED_AT_COMMIT'
+    $source.Replace('$committed=Read-Record',"throw 'INJECT_READBACK_FAILURE'") | Set-Content $fault
+    Reject { & $fault @enroll } 'ACTIVATION_ROLLED_BACK'
+    $null=& $scriptPath @enroll
+    Write-Output 'WINDOWS_COMMIT_GUARD_OK'
     Copy-Item $offer $inbox -Force
     Reject { & $scriptPath @enroll } 'ROLLBACK_DENIED'
     Assert-Test ((Get-FileHash $path).Hash -eq (Get-FileHash "$dataDir\identity\owner.json").Hash) 'IDENTITY'

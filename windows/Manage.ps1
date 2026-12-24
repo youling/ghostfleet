@@ -169,13 +169,18 @@ function Verify-Task {
     $task=Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
     $trigger=@($task.Triggers)
     $user=$task.Principal.UserId
-    Need ($task.Settings.Enabled -and $task.Principal.LogonType -eq 'ServiceAccount' -and
+    Need ($task.Description -ceq 'GhostFleet Windows update v1' -and $task.Settings.Enabled -and
+        $task.Settings.StartWhenAvailable -and !$task.Settings.DisallowStartIfOnBatteries -and
+        !$task.Settings.StopIfGoingOnBatteries -and $task.Settings.MultipleInstances -eq 'IgnoreNew' -and
+        $task.Settings.ExecutionTimeLimit -eq 'PT5M' -and $task.Principal.LogonType -eq 'ServiceAccount' -and
         $user -in 'SYSTEM','S-1-5-18','NT AUTHORITY\SYSTEM' -and
         @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -ieq $pwsh -and
         $task.Actions[0].Arguments -ceq $taskArgs -and $trigger.Count -eq 2 -and
-        @($trigger | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' }).Count -eq 1 -and
+        @($trigger | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and
+            !$_.EndBoundary }).Count -eq 1 -and
         @($trigger | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and
-            $_.Repetition.Interval -ceq 'PT15M' -and !$_.Repetition.Duration -and !$_.EndBoundary }).Count -eq 1) 'TASK_DRIFT'
+            $_.Repetition.Interval -ceq 'PT15M' -and !$_.Repetition.Duration -and !$_.EndBoundary -and
+            [datetime]$_.StartBoundary -le (Get-Date).AddMinutes(2) }).Count -eq 1) 'TASK_DRIFT'
 }
 function Ensure-Task {
     try { Verify-Task; return } catch {}
@@ -241,7 +246,17 @@ function Sync-Release($P,$Next) {
     Verify-Device $P $false
     Need ((Digest (Read-Bytes $identity 8192)) -ceq $binding) 'BINDING_CHANGED'
     Need ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt $Next.body.expires) 'EXPIRED_AT_COMMIT'
+    $saved=if ($old) { ,(Read-Bytes $current 4096) }
     Store $current (Encode $record)
+    try {
+        $committed=Read-Record
+        Need ($committed.generation -ceq $generation) 'COMMIT_UNCONFIRMED'
+        $null=Resolve-Active $committed
+    } catch {
+        if ($old) { Store $current $saved }
+        else { [IO.File]::Delete($current) }
+        throw 'ACTIVATION_ROLLED_BACK'
+    }
     return 'ACTIVATED'
 }
 
@@ -302,6 +317,13 @@ function Invoke-Guardian {
         if ($write -and !(Test-Path -LiteralPath "$data\state\initialized")) {
             Store "$data\state\initialized" $utf8.GetBytes('v1')
         }
+        $lastCheck=$null
+        $stamp="$data\state\last-success.json"
+        if ($write) {
+            $lastCheck=[ordered]@{utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();expires=$next.body.expires
+                outcome=$outcome;generation=$record.generation;action=$Action}
+            Store $stamp (Encode $lastCheck)
+        } elseif (Test-Path -LiteralPath $stamp) { $lastCheck=Parse (Read-Bytes $stamp 4096) }
         if ($Action -eq 'Desktop') {
             Need ($effective.settings.desktop -eq $true) 'DESKTOP_DISABLED'
             Verify-Device $p $false
@@ -315,7 +337,7 @@ function Invoke-Guardian {
         }
         [ordered]@{outcome=$outcome;version=$record.version;revision=$record.revision;generation=$record.generation
             bundle=$record.bundle;config=$record.config;desktop=$effective.settings.desktop;timeout=$effective.settings.timeout
-            remote='UNVERIFIED'} | ConvertTo-Json -Compress
+            lastSuccess=$lastCheck;remote='UNVERIFIED'} | ConvertTo-Json -Compress
     } finally { if ($write) { $lock.Dispose() } }
 }
 $taskArgs='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "'+$guardian+'" -Action Poll'
