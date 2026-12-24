@@ -23,6 +23,7 @@ jobs:
       - name: Windows contracts
         shell: pwsh
         run: |
+          ./windows/Test-Manage.ps1 -Hosted
           ./windows/baseline/test.ps1
           ./windows/Test-DesktopExit.ps1
           ./windows/Test-Contract.ps1
