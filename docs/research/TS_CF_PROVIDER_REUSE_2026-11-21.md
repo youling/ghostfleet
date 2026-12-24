@@ -31,7 +31,7 @@ Tailscale 与 Cloudflare 已经是节点网络身份、设备连接状态、隧�
 
 ### 两个容易犯的错误
 
-1. **TS `lastSeen` 不是 60 秒心跳。** Tailscale 2025-10 更新 Devices API 的 `connectedToControl`，且 `lastSeen` 仅在 `connectedToControl=false` 时返回。当前连接状态应优先看明确的布尔字段；缺失/无法读取 = UNKNOWN，不能用上次 `lastSeen` 或 API 请求成功推断 ONLINE。
+1. **TS 连接状态按显式证据判断。** 2026-12-25 修订。[10 月 8 日变更](https://tailscale.com/changelog)曾说明在线时省略 `lastSeen`，但[10 月 10 日事故恢复记录](https://status.tailscale.com/incidents/01K76ZVEFT538NWXK0XJFKT2HD)记载在线设备已恢复返回该字段。兼容有值、空值和缺字段。用新鲜的 `connectedToControl` 布尔值表达控制面连接，来源缺失、类型异常或过期时记 UNKNOWN。不能凭时间戳有无、API 请求成功或上次结果推定在线。
 2. **CF Tunnel Healthy 只是 Connector→Edge。** 官方明确说 Tunnel 健康不包含 Origin 服务状态。Cloudflare Tunnel API 和 Connector list 可以直接复用；端到端 SSH、Access Policy、DNS/hostname、Origin listener 分别验收。Cloudflare API 中连接记录还可能短暂保留断开的连接，不能把记录行数直接当作活跃链路数。
 
 ## 3. 有价值的潜在替代：Tailscale Services
@@ -123,5 +123,7 @@ source_state =
 - [Cloudflare Access authentication logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/access-authentication-logs/)
 
 ### English summary
+
+Correction, 2026-12-25. The provider restored `lastSeen` for connected devices after the October 2025 incident. Accept both field shapes. Require a fresh, explicit `connectedToControl` observation for the API projection and keep missing evidence unknown.
 
 **Provider-first, not provider-only.** Use Tailscale Devices API (`connectedToControl`) and Cloudflare Tunnel status/health notifications as authoritative *provider connection* evidence; they do not prove host health, identity authorization or authenticated SSH. Keep GhostFleet's stable node identity and minimal optional host observation, but stop using its own heartbeat to infer Tailscale/Cloudflare network health. Tailscale Services should be evaluated before building any cross-host service router; service hosts must be tagged and real RootlessKit namespaces still require independent reachability/security verification. Keep the existing reporter unchanged through a time-bounded, read-only shadow comparison before deciding whether to downshift or make it optional.

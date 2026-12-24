@@ -2,6 +2,8 @@
 
 本页是 `DERIVED` 架构导航，2026-12-25 核对。主干 v1 语义归 [ADR004](adr/004-lightweight-enrollment-presence.md)。[交付表](DELIVERY.md)列出每条候选的固定源码和适用证据。[#11](https://github.com/youling/ghostfleet/issues/11) 持有现行产品裁决。接口、提交或原始合同变化时重新核对对应图。
 
+[故障与验收用例 / Acceptance cases](research/ARCHITECTURE_2026-12-25.md)覆盖签发响应丢失、Runner 停接、上联切换、离线镜像与固定作业查回。
+
 ## 主干 v1 责任域
 
 三个责任域互不冒充：

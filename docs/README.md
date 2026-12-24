@@ -1,6 +1,7 @@
 # 文档 / Documentation
 
 - [按能力选源码、版本关系与现场缺口 / Recovery by capability and source lineage](DELIVERY.md)
+- [架构复核与验收用例 / Recovery, ARC and release checks · 2026-12-25](research/ARCHITECTURE_2026-12-25.md)
 - [重装时如何核验原节点 / Evidence after reinstall](ARCHITECTURE.md#重装后怎么验收)
 - [RC3 统一安装、更新与修复手册 / Pinned RC3 operations](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/docs/nextgen/OPERATIONS.md)
 - [RC3 版本化安装 profile schema](https://github.com/youling/ghostfleet/blob/4b2a039dc6bce169d8b00ecd34736017df1732db/nextgen/install-profile.schema.json)
