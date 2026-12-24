@@ -123,9 +123,16 @@ try {
     $fault=Join-Path $root 'expiry.ps1'
     $source.Replace('Verify-Device $P $false','$Next.body.expires=0') | Set-Content $fault
     Reject { & $fault @enroll } 'EXPIRED_AT_COMMIT'
+    $pending=Get-Content -Raw "$dataDir\state\staging.json" | ConvertFrom-Json
+    Assert-Test ($pending.generation -ne $again.generation) 'STAGING_IS_ACTIVE'
+    Set-Content -LiteralPath "$programDir\releases\$($pending.generation)\Test-Session.ps1.$([guid]::NewGuid().ToString('N')).tmp" 'incomplete'
     $source.Replace('$committed=Read-Record',"throw 'INJECT_READBACK_FAILURE'") | Set-Content $fault
     Reject { & $fault @enroll } 'ACTIVATION_ROLLED_BACK'
-    $null=& $scriptPath @enroll
+    $resumed=& $scriptPath @enroll | ConvertFrom-Json
+    Assert-Test ($resumed.generation -eq $pending.generation) 'STAGING_REUSE'
+    $pending|ConvertTo-Json|Set-Content "$dataDir\state\staging.json"
+    $confirmed=& $guard -Action Poll | ConvertFrom-Json
+    Assert-Test ($confirmed.outcome -eq 'UNCHANGED' -and !(Test-Path "$dataDir\state\staging.json")) 'RECOVER_COMMITTED'
     Write-Output 'WINDOWS_COMMIT_GUARD_OK'
     Copy-Item $offer $inbox -Force
     Reject { & $scriptPath @enroll } 'ROLLBACK_DENIED'

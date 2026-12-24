@@ -218,9 +218,24 @@ function Read-Record {
 function Sync-Release($P,$Next) {
     $old=$null
     $previous=''
+    $staging=Join-Path $data 'state\staging.json'
+    $generation=$null
+    if (Test-Path -LiteralPath $staging) {
+        $pending=Parse (Read-Bytes $staging 4096)
+        Fields $pending @('binding','generation')
+        Need ($pending.binding -ceq $binding -and $pending.generation -is [string] -and
+            $pending.generation -cmatch '\A[a-f0-9]{32}\z') 'STAGE_CONFLICT'
+        $generation=$pending.generation
+    }
     if (Test-Path -LiteralPath $current) {
         $old=Read-Record
         $previous=$old.generation
+        if ($generation -and $generation -eq $previous) {
+            # A crash after pointer commit leaves a receipt, never a writable target.
+            [IO.File]::Delete($staging)
+            $generation=$null
+        }
+        Need (!$generation -or $generation -cne $old.previous) 'STAGE_CONFLICT'
         Verify-Order $Next $old
         if ($Next.body.revision -eq $old.revision) {
             try {
@@ -234,10 +249,21 @@ function Sync-Release($P,$Next) {
     } else {
         Need (!(Test-Path -LiteralPath "$data\state\initialized")) 'MISSING_STATE'
     }
-    $generation=[guid]::NewGuid().ToString('N')
+    if (!$generation) {
+        $generation=[guid]::NewGuid().ToString('N')
+        Store $staging (Encode @{binding=$binding;generation=$generation})
+    }
     $dir=Join-Path $program "releases\$generation"
     $cfg=Join-Path $data "config\$generation"
     foreach ($folder in $dir,$cfg,"$dir\baseline","$dir\fixed_job") { Ensure-Tree $folder }
+    foreach ($folder in $dir,$cfg,"$dir\baseline","$dir\fixed_job") {
+        foreach ($entry in Get-ChildItem -LiteralPath $folder -Force -File) {
+            if ($entry.Name -cmatch '\A(.+)\.[a-f0-9]{32}\.tmp\z' -and !$entry.LinkType -and
+                ($Matches[1] -ceq 'fleet.json' -or $Matches[1] -cin ($names | ForEach-Object { Split-Path $_ -Leaf }))) {
+                [IO.File]::Delete($entry.FullName)
+            }
+        }
+    }
     foreach ($name in $names) { Store (Join-Path $dir $name) ([Convert]::FromBase64String($Next.body.files[$name])) }
     Store "$cfg\fleet.json" $Next.settings
     $record=[ordered]@{generation=$generation;previous=$previous;bundle=$Next.bundle;config=$Next.config
@@ -257,6 +283,7 @@ function Sync-Release($P,$Next) {
         else { [IO.File]::Delete($current) }
         throw 'ACTIVATION_ROLLED_BACK'
     }
+    [IO.File]::Delete($staging)
     return 'ACTIVATED'
 }
 
