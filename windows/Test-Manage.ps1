@@ -94,9 +94,14 @@ try {
         for ($i=0;$i -lt 120;$i++) {
             Start-Sleep 1
             $info=Get-ScheduledTaskInfo -TaskName $task
-            if ($info.LastRunTime -gt $last -and (Get-ScheduledTask -TaskName $task).State -eq 'Ready') { break }
+            # Task state and LastTaskResult are independent snapshots. Ready can
+            # arrive while the earlier query still reports SCHED_S_TASK_RUNNING.
+            if ($info.LastRunTime -gt $last -and $info.LastTaskResult -eq 0 -and
+                (Get-ScheduledTask -TaskName $task).State -eq 'Ready' -and
+                (Get-Content -Raw "$dataDir\state\last-success.json"|ConvertFrom-Json).action -eq 'Poll' -and
+                (Get-Content -Raw $active|ConvertFrom-Json).revision -eq 2) { break }
         }
-        Assert-Test ($info.LastTaskResult -eq 0 -and $info.LastRunTime -gt $last) "SCHEDULED_$($info.LastTaskResult)"
+        Assert-Test ($i -lt 120 -and $info.LastTaskResult -eq 0 -and $info.LastRunTime -gt $last) "SCHEDULED_$($info.LastTaskResult)"
         Write-Output 'WINDOWS_TIMER_NATURAL_OK'
         $result=& $guard -Action Status | ConvertFrom-Json
     } else { $result=& $guard -Action Poll | ConvertFrom-Json }
