@@ -16,8 +16,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Local job and recovery fixtures
-        run: python -B -m unittest discover -s windows/fixed_job
+      - name: Check the native token boundary (full job suite on limited accounts)
+        run: python -B windows/check_job_identity.py
       - name: Package lifecycle with isolated synthetic devices
         run: python -B windows/test_pilot.py
       - name: Windows contracts
