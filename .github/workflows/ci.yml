@@ -9,6 +9,34 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  windows-pilot:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Local job and recovery fixtures
+        run: python -B -m unittest discover -s windows/fixed_job
+      - name: Package lifecycle with isolated synthetic devices
+        run: python -B windows/test_pilot.py
+      - name: Windows contracts
+        shell: pwsh
+        run: |
+          ./windows/baseline/test.ps1
+          ./windows/Test-DesktopExit.ps1
+          ./windows/Test-Contract.ps1
+      - name: Rebuild and verify the portable pilot
+        run: |
+          python -B windows/build.py GhostFleet-Windows.ps1
+          python -B windows/build.py repeat.ps1
+          if ((Get-FileHash GhostFleet-Windows.ps1).Hash -ne (Get-FileHash repeat.ps1).Hash) { throw 'NONDETERMINISTIC_BUILD' }
+      - name: Retain tested source package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-pilot
+          path: GhostFleet-Windows.ps1
+          if-no-files-found: error
   transport-and-presence:
     runs-on: ubuntu-latest
     timeout-minutes: 10

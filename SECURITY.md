@@ -1,5 +1,19 @@
 # 安全模型 / Security model
 
+## Windows · TraceScalpel
+
+**审慎使用。** TraceScalpel 是逆向分析和系统诊断软件。完整工具可观测进程、文件活动、模块和网络事件，可能暴露个人信息、业务数据或其他敏感信息。仅在有权管理的设备上、在明确获准的目的和数据范围内使用。请先阅读[组件边界和停用方法](windows/README.md)。
+
+控制端失陷可能使第三方利用已有管理权限操控节点、读取数据或改动软件。部署方负责保护控制端、构建与发布渠道、身份和凭据。应启用多因素认证、限制管理来源、分离日常与管理员账户，并保留独立救援通道。怀疑失陷时，从可信设备暂停远程入口、撤销受影响的授权和会话、轮换凭据，核验节点及制品后再恢复。单独停用组件无法撤销其他管理权限。
+
+在适用法律允许的最大范围内，GhostFleet 作者及维护者不对因控制端失陷、凭据泄露、未经授权的使用或不当配置造成的损失承担责任。依法不得排除或限制的责任除外。
+
+**Use with care.** TraceScalpel is reverse-engineering and diagnostic software. The full tool can observe process, file, module and network activity that may reveal personal or confidential data. Use only on authorized systems for approved purposes and data scopes. See the [component limits and disable procedure](windows/README.md).
+
+A compromised controller can expose managed hosts and data to misuse through existing privileges. Operators must protect controllers, release channels, identities and credentials. Use MFA, limit management sources, separate ordinary and administrative accounts, and maintain independent recovery access. If compromise is suspected, suspend affected access from a trusted device, revoke grants and sessions, rotate credentials and verify hosts and artifacts before resuming. Disabling the component alone leaves other access intact.
+
+To the fullest extent permitted by applicable law, GhostFleet authors and maintainers disclaim liability for losses arising from controller compromise, credential exposure, unauthorized use or misconfiguration. This does not exclude or limit liability that cannot lawfully be excluded or limited.
+
 ## 中文
 
 设备所有者决定接入机器与通道；Cloudflare Access / Tailscale 网络策略决定谁能连接；OpenSSH 验证主机密钥与 OS 账户。登录后账户保留正常系统权限，参考配置为 root 公钥登录，意味着该账户能够执行磁盘/文件系统等高影响操作。GhostFleet 不在会话中解析或审批命令。

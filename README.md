@@ -4,6 +4,8 @@
 
 节点使用 Python 标准库、systemd timer/oneshot 与 journald。SSH 会话由原生服务承担，面板中断不会终止既有 SSH；撤销上报凭据也不会撤销 SSH。
 
+Windows 试点使用独立的[普通用户桌面包](windows/PILOT.md)。先进行本机验证，管理服务与远程授权单独验收。Windows pilot setup and recovery are documented in the [desktop pilot guide](windows/PILOT.md).
+
 ## 架构总览
 
 下图为 `DERIVED` 导航，来源是 [ADR004](docs/adr/004-lightweight-enrollment-presence.md)。实线表示当前组件接口，不表示某个实例已验收。详细边界见[架构导航](docs/ARCHITECTURE.md)。
