@@ -40,7 +40,8 @@ assert set(prior.values()) == {clock} and len(prior) == 3
 
 count = 0
 for a, b, ok, elapsed in product(range(8), range(8), range(4), (1000, 1770)):
-    sample = [snapshots[a], snapshots[b]]
+    # Each observation owns its round-local dictionary of exclusions.
+    sample = [(snapshots[i][0], snapshots[i][1], dict(snapshots[i][2])) for i in (a, b)]
     reply = lambda ip: bool(ok & (1 << ips.index(ip)))
     report = {}
     with patch.object(fixed, "observe", side_effect=sample), patch.object(fixed, "probe", side_effect=reply), \
@@ -57,6 +58,6 @@ for a, b, ok, elapsed in product(range(8), range(8), range(4), (1000, 1770)):
         assert leases.get(ip) == (expected_ttl if expected else None), case
         assert (keys[i] in report["continued"]) == (expected and not clear), case
         peer_identity = snapshots[7][1][keys[i]].identity
-        assert after[peer_identity] == (clock + elapsed if clear else clock), case
+        assert after.get(peer_identity) == (clock + elapsed if clear else clock), case
         count += 1
 print(f"transition matrix: {count} individual peer decisions matched")
