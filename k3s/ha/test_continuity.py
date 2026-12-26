@@ -162,7 +162,7 @@ class ContinuityTest(unittest.TestCase):
         self.s["Peer"]["2"]["Online"] = False
         self.drop.add("100.80.0.2")
         self.assertEqual(self.tick(1)["excluded"][self.b[1]["node_uid"]], "no_tsmp")
-        self.assertEqual(self.probes, ["100.80.0.2"])
+        self.assertCountEqual(self.probes, ["100.80.0.2", "100.80.0.3"])
         self.now += 1000
         self.drop.clear()
         self.assertEqual(len(self.tick(2)["continued"]), 1)
@@ -225,3 +225,67 @@ class ContinuityTest(unittest.TestCase):
                       f"{ip} is local Tailscale IP", f"pong from test ({ip}) via DERP in 2ms"):
             with patch.object(guard, "call", return_value=reply):
                 self.assertFalse(guard.probe(ip))
+
+    def test_default_remains_strict_and_invalidates_prior_state(self):
+        self.tick(2)
+        self.args.continuity_seconds = 0
+        self.s["Self"]["Online"] = False
+        self.assertEqual(self.tick(None)["reason"], "self")
+        self.assertFalse(self.record.exists())
+        self.args.continuity_seconds = 1800
+        self.tick(None)
+        self.assertFalse(self.probes)
+
+    def test_identity_conflict_or_dns_loss_during_outage(self):
+        for kind in ("name", "ownership", "dns", "missing"):
+            with self.subTest(kind=kind):
+                self.load(1)
+                self.tick(2)
+                self.s["Self"]["Online"] = False
+                if kind == "name":
+                    self.s["Peer"]["extra"] = dict(DNSName=self.b[1]["host"] + ".")
+                if kind == "ownership":
+                    self.s["Peer"]["extra"] = dict(TailscaleIPs=["100.80.0.2"])
+                if kind == "dns":
+                    self.dns[self.b[1]["host"]].clear()
+                if kind == "missing":
+                    del self.s["Peer"]["2"]
+                self.tick(1)
+                self.assertEqual(self.probes, ["100.80.0.3"])
+                self.load(1)
+                self.s["Self"]["Online"] = False
+                self.tick(1)
+                self.assertEqual(self.probes, ["100.80.0.3"])
+
+    def test_expiry_during_probe_and_changed_local_key(self):
+        self.tick(2)
+        self.s["Self"]["Online"] = False
+        self.during_probe = lambda ip: setattr(self, "now", 2000)
+        self.assertEqual(self.tick(None)["reason"], "self_expired")
+        self.during_probe = None
+        self.load(1)
+        self.tick(2)
+        self.s["Self"]["PublicKey"] = "nodekey:" + "b"*64
+        self.s["Peer"]["2"]["Online"] = False
+        self.tick(1)
+        self.assertFalse(self.probes)
+
+    def test_self_loses_control_while_one_peer_is_already_offline(self):
+        self.tick(2)
+        self.now += 120
+        self.s["Peer"]["2"]["Online"] = False
+        self.during_probe = lambda ip: self.s["Self"].update(Online=False)
+        report = self.tick(2)
+        self.assertFalse(report["self_online"])
+        self.assertEqual(len(report["continued"]), 2)
+        for proof in report["continued"].values():
+            self.assertEqual(proof["both_online_age_s"], 120)
+        self.now += 1680
+        self.tick(None)
+
+    def test_online_pair_does_not_depend_on_extra_probe(self):
+        self.tick(2)
+        self.s["Peer"]["2"]["Online"] = False
+        self.drop.add("100.80.0.3")
+        report = self.tick(2)
+        self.assertEqual(list(report["continued"]), [self.b[1]["node_uid"]])
