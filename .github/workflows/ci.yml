@@ -27,6 +27,9 @@ jobs:
         run: sh test/join-bootstrap.test.sh
       - name: Protocol and publication regressions
         run: npm test
+      - name: TraceScalpel component contract (synthetic, no binaries)
+        shell: pwsh
+        run: ./windows/Test-Contract.ps1
       - name: Python client regressions
         run: npm run test:python
       - name: Existing K3s member restart and peer isolation

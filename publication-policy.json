@@ -11,7 +11,7 @@
     "docs.github.com", "docs.k3s.io", "kubernetes.io"
   ],
   "allowed_public_github_repositories": [
-    "youling/ghostfleet", "youling/ai-use", "cloudflare/cloudflared",
+    "youling/ghostfleet", "youling/ai-use", "youling/tracescalpel", "cloudflare/cloudflared",
     "ekzhang/bore", "fatedier/frp", "gravitational/teleport", "hashicorp/boundary",
     "jpillora/chisel", "juanfont/headscale", "netbirdio/netbird",
     "openssh/openssh-portable", "rathole-org/rathole", "rustdesk/rustdesk",
