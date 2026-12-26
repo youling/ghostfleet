@@ -184,7 +184,8 @@ raise SystemExit('Unexpected mock command: ' + name)
 
     def run_shell(self, command=None, *, tty=True, ticket=TICKET, extra=()):
         argv = ['/bin/sh', '-c', command] if command is not None else [
-            '/bin/sh', str(self.shim), '--origin', self.origin, '--ticket', ticket, *extra]
+            '/bin/sh', str(self.shim), '--origin', self.origin,
+            *(['--ticket', ticket] if ticket else []), *extra]
         if tty:
             master, slave = pty.openpty()
             try:
@@ -225,7 +226,8 @@ if(start<0||end<0)throw Error('Panel command generator not found');
 const context={installer:{bootstrap:{url:process.argv[2],sha256:process.argv[3]}},nodeOrigin:process.argv[4]};
 vm.createContext(context);
 vm.runInContext(source.slice(start,end),context);
-process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.argv[5])+', true)',context));
+process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.argv[5])+','+
+  JSON.stringify(process.argv[5].replace('ticket-', 'node-'))+')',context));
 '''
         generated = subprocess.run([self.tools['node'], '-e', script, str(REPO / 'console/app.js'),
                                     self.origin + path, digest, self.origin, TICKET],
@@ -364,8 +366,32 @@ process.stdout.write(vm.runInContext('installCommand('+JSON.stringify(process.ar
         command, path = self.generated_command()
         self.good(self.run_shell(command))
         self.assertEqual(self.server.requests, [(path, 'GhostFleet-Bootstrap/1'), (INSTALLER_PATH, 'GhostFleet-Bootstrap/1')])
-        self.assertIn('--replace', self.installer_calls()[0]['args'])
+        self.assertEqual(self.installer_calls()[0]['args'][-2:],
+                         ['--restore-node', TICKET.replace('ticket-', 'node-')])
         self.assertNotIn('short_code', command)
+
+    def test_wrong_restore_uid_and_mixed_mode_are_rejected_before_download(self):
+        self.bad(self.run_shell(extra=['--restore-node', 'wrong']), 'INVALID_NODE_UID')
+        self.bad(self.run_shell(extra=['--restore-node', TICKET.replace('ticket-', 'node-'), '--replace']),
+                 'INVALID_ARGUMENTS')
+        self.assertEqual(self.server.requests, [])
+
+    def test_pinned_upgrade_needs_no_ticket_or_tty(self):
+        node_uid = TICKET.replace('ticket-', 'node-')
+        self.good(self.run_shell(tty=False, ticket=None, extra=['--upgrade-node', node_uid]))
+        call = self.installer_calls()[0]['args']
+        self.assertEqual(call[2:], ['upgrade', '--origin', self.origin, '--expected-node-uid',
+                                    node_uid, '--sha256', DIGEST])
+        self.assertFalse(self.calls('apt-get', 'dnf', 'yum'))
+
+    def test_headless_restore_only_with_existing_uid_and_private_stdin(self):
+        node_uid = TICKET.replace('ticket-', 'node-')
+        self.bad(self.run_shell(tty=False, extra=['--restore-code-stdin']), 'INVALID_ARGUMENTS')
+        args = ['--restore-node', node_uid, '--restore-code-stdin']
+        self.bad(self.run_shell(extra=args), 'RESTORE_CODE_REQUIRES_PRIVATE_STDIN')
+        self.assertEqual(self.server.requests, [])
+        self.good(self.run_shell(tty=False, extra=args))
+        self.assertEqual(self.installer_calls()[0]['args'][-3:], args)
 
     def test_generated_wget_command_runs_both_pinned_stages(self):
         self.use_wget()

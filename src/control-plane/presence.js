@@ -75,7 +75,10 @@ export function dispatch(input, state, now = Date.now()) {
       return ok({ nodes: Object.values(state.nodes ?? {}).map(n => publicNode(n, now)), received_at: iso(now) });
     }
     if (method === 'POST' && path === '/v0/enrollment-tickets') {
-      shape(body, ['label', 'node_uid'], []);
+      shape(body, ['label', 'node_uid', 'restore'], []);
+      if (body.restore !== undefined && (body.restore !== true || !body.node_uid || body.label !== undefined)) {
+        reject('INVALID_RESTORE_REQUEST');
+      }
       if (body.node_uid !== undefined && (typeof body.node_uid !== 'string' || !UID.test(body.node_uid))) reject('INVALID_NODE_UID');
       if (body.label !== undefined && (typeof body.label !== 'string' || !body.label.trim() ||
           body.label.length > 80 || /[\x00-\x1f\x7f]/.test(body.label))) reject('INVALID_LABEL');
@@ -86,16 +89,19 @@ export function dispatch(input, state, now = Date.now()) {
       const code = String(randomInt(100_000_000)).padStart(8, '0');
       const ticket = { ticket_id: ticketId, node_uid: uid, code_digest: digest(code),
         state: 'ISSUED', created_at: iso(now), expires_at: iso(now + 600_000), failed_claims: 0 };
+      if (body.restore) ticket.restore = true;
       state.nodes ??= {};
       state.presence_tickets ??= {};
       for (const t of Object.values(state.presence_tickets)) {
-        if (t.node_uid === uid && t.state === 'ISSUED') t.state = 'REVOKED';
+        if (t.node_uid === uid && t.state === 'ISSUED') { t.state = 'REVOKED'; t.code_digest = null; }
       }
       // Reissue invalidates the former reporting credential without changing SSH
       // keys, OS accounts, provider access, or the existing lifecycle/identity.
-      state.nodes[uid] = { ...(existing ?? { node_uid: uid, node_id: uid, platform: 'linux', lifecycle: 'PROVISIONAL' }),
-        label: body.label?.trim() ?? existing.label ?? existing.node_id,
-        reporting: { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null } };
+      if (!body.restore) {
+        state.nodes[uid] = { ...(existing ?? { node_uid: uid, node_id: uid, platform: 'linux', lifecycle: 'PROVISIONAL' }),
+          label: body.label?.trim() ?? existing.label ?? existing.node_id,
+          reporting: { registered_at: null, last_seen_at: null, last_report: null, digest: null, revoked_at: null } };
+      }
       state.presence_tickets[ticketId] = ticket;
       return ok({ ticket: { ticket_id: ticketId, node_uid: uid, expires_at: ticket.expires_at }, short_code: code }, true, 201);
     }
@@ -121,8 +127,9 @@ export function dispatch(input, state, now = Date.now()) {
     }
     match = /^\/v1\/enrollment-tickets\/([^/]+)\/claim$/.exec(path);
     if (method === 'POST' && match) {
-      shape(body, ['short_code', 'expected_node_uid'], ['short_code']);
+      shape(body, ['short_code', 'expected_node_uid', 'restore'], ['short_code']);
       if (body.expected_node_uid !== undefined && (typeof body.expected_node_uid !== 'string' || !UID.test(body.expected_node_uid))) reject('INVALID_NODE_UID');
+      if (body.restore !== undefined && (body.restore !== true || !body.expected_node_uid)) reject('INVALID_RESTORE_REQUEST');
       const t = TICKET.test(match[1]) && own(state.presence_tickets, match[1]) ? state.presence_tickets[match[1]] : null;
       if (!t) reject('TICKET_NOT_FOUND', 404);
       if (t.state !== 'ISSUED') reject('TICKET_NOT_CLAIMABLE', 409);
@@ -133,8 +140,10 @@ export function dispatch(input, state, now = Date.now()) {
         reject('TICKET_CODE_INVALID', 403, true);
       }
       if (body.expected_node_uid && body.expected_node_uid !== t.node_uid) reject('NODE_IDENTITY_CONFLICT', 409);
+      if (Boolean(body.restore) !== Boolean(t.restore)) reject('TICKET_PURPOSE_CONFLICT', 409);
       const node = nodeAt(state, t.node_uid);
       const token = 'gf_hb_' + randomBytes(32).toString('base64url');
+      if (t.restore) node.reporting = { last_seen_at: null, last_report: null, revoked_at: null };
       node.reporting.digest = digest(token); node.reporting.registered_at = iso(now);
       t.state = 'CONSUMED'; t.code_digest = null;
       return ok({ node_uid: node.node_uid, reporting_token: token }, true);

@@ -112,7 +112,7 @@ sudo /usr/bin/python3 -I /usr/local/libexec/ghostfleet-heartbeat.py repair
 sudo /usr/bin/python3 -I /usr/local/libexec/ghostfleet-heartbeat.py remove
 ```
 
-Claim 响应丢失：先在面板找到原 node_uid，点击该节点“重发票据”；不要创建第二个节点。已有安装重新绑定使用同节点票据和 `--replace`。重发会立即使旧上报凭据失效。若本机配置文件已经存在且有效、只是本地文件或 unit 安装/启用不完整，使用 `repair`；`repair` 不是版本升级。
+领取结果不确定时，先核对原节点和本地恢复进度，沿下文“恢复原节点”处理。凭据仍有效、只有本地文件或 unit 需要修复时，直接运行 `repair`。
 
 ### 更新已安装的 reporter（不要把 repair 当作升级）
 
@@ -129,15 +129,36 @@ node scripts/check-presence-release.mjs \
 
 退出码 `0` 只表示当前本地发行包的 **installer + bootstrap 两个固定 SHA** 都与线上 Worker 对外宣告的摘要相同；退出码 `3` 表示任一 SHA 不匹配或线上未配置；退出码 `4` 表示输入不合规。该工具不调用 API、不含凭据、不部署。**即使摘要匹配，也不证明某台已安装节点的 reporter 或 systemd unit 已升级**；还要按原本的 `presence-install.json`、脚本/Unit SHA 与实际 timer/快照回执确认。摘要不匹配时先由 owner 修复部署一致性，再考虑对同一 node_uid 重发票据，避免提前失效现有心跳。
 
-升级已有节点时，按以下顺序操作：
+### 重装后恢复原节点或换装 reporter
 
-1. 先由实例 owner 发布包含新 console/app.js 和新安装器的 Worker 版本，更新构建生成的 GHOSTFLEET_INSTALLER_SHA256 与 GHOSTFLEET_BOOTSTRAP_SHA256；核对 Panel 提供的安装器 SHA-256 与规范 LF 构建产物一致。
-2. 在受保护 Panel 中找到**原节点**并点击“重发票据（Reissue）”。这是同一 node_uid 的重新绑定，不创建第二个节点。面板为已有节点生成的安装命令会自动带 --replace。
-3. 只有当目标机可信终端已准备好、操作者能够立即完成安装时才点击重发：服务端签发同节点票据时会立即撤销旧的待处理票据，并清空旧 reporting digest / 最近心跳投影；旧 reporter 凭据随即不能再上报。该操作不修改 SSH、OS 账户或 provider 权限。
-4. 在同一台节点的可信终端运行面板生成的命令，并在提示时输入新短码。新安装器先校验固定 SHA，再以 expected_node_uid 领取同节点票据；成功后停止旧 timer/service、写入新 config/reporter/unit、daemon-reload、启用 timer 并立即触发上报。
-5. 验证安装器字节/SHA、timer 与 service 状态、journal 和 Panel 新心跳。确认原生 SSH 仍可用。
+1. 先由实例 owner 发布同一版本的 Worker、面板和两个固定摘要的安装制品，核对线上摘要。用可信 LAN、跳板或物理终端核验重装主机的新 SSH 主机公钥。只有 `su` 的系统先进入 `su -`，再运行安装命令。
+2. 在受保护的 Panel 上选中原节点，点击“恢复原节点”。票据绑定已有 `node_uid`，面板命令包含 `--restore-node`。签发会撤销该节点此前未用的票据，旧心跳凭据在新票据成功领取前还能工作。
+3. 在核验过的节点上运行该命令，在隐藏提示中输入短码。领取时校验票据用途和原 UID，成功后才轮换心跳凭据并等待新心跳。安装器落盘凭据、补齐自有文件与 systemd unit、启用 timer，再立即启动上报。
+4. 看到 `GF_ORIGINAL_NODE_HEARTBEAT_OK` 后，从面板独立读取原 UID 的新接收时间，核对 timer 及后续自动心跳。
 
-若领取结果不确定或领取成功后本地替换中断，不要盲目重复旧命令或创建新节点。回到 Panel 核对原 node_uid，再次对**同一节点**重发票据并使用新命令/短码。由于旧凭据在重发时已失效，升级失败期间心跳可能暂时中断；这不应影响原生 SSH。repair 适用于本地安装步骤未完成、且当前保存的 config/token 仍有效的恢复场景；它不能代替上述版本升级流程。
+如果凭据已经落盘，同一条恢复命令会续跑本地安装，不再次请求短码或领取。领取结果不明且本地没有保存该次凭据时，从原节点签发新恢复票据，勿新建节点。旧 API 的普通重发和 `--replace` 保留原行为。恢复票据只影响心跳。
+
+无人值守恢复由已授权的操作端签发原 UID 票据，并通过已核验的目标 root 通道启动固定摘要的引导脚本。在 `--restore-node` 与 `--ticket` 之外增加 `--restore-code-stdin`，由操作端把八位短码和一个换行送入独立标准输入流。短码不进入命令、环境变量、TTY、日志或常驻文件。恢复续跑可复用已落盘票据并以空标准输入执行。不带该选项时保留隐藏提示。
+
+已纳管且上报凭据有效的 Linux 节点可以在面板复制“升级命令”。在可信的 root 执行环境运行，参数包含 `--upgrade-node <原 UID>`。它校验安装摘要、本机 UID 与现役 origin，以及旧安装清单、服务单元和 timer。正常升级只替换上报器与清单。新版本启动失败时恢复旧文件。若主机中断，可重跑同一个已核验制品，先恢复未完成事务再试。同摘要复跑只触发寻常心跳，无文件变更。先选一台节点读回新心跳和实际摘要，再分批执行。面板“上报器版本”来自该节点最近一次心跳，旁边的心跳状态和接收时间表明读数是否新鲜。
+
+重装现场还要分别用现有实例入口恢复并验收原生服务：
+
+- **Tailscale** → 恢复原设备角色和完整 MagicDNS 名称绑定，验证新设备身份与实际 SSH；有可用入口后再清理旧设备。
+- **Cloudflare** → 复用原 Tunnel，先验证连接器健康，再核对 Worker 固定的 SSH 主机公钥和既有客户端身份，以实际 SSH 读回验收。
+- **K3s Server** → 先验原集群、存活成员仲裁、可用快照及新节点到 API 和 etcd 的可达性。旧成员阻挡恢复时，由现有集群管理员处理已确认的旧登记，随后从存活成员读回同一集群中的 Ready、投票健康与原角色。
+
+### 重装后的跳板入口
+
+重装后旧节点的 SSH 用户公钥和服务端主机密钥可能都已更换。优先从可信 LAN 直连，否则从有交互终端的工作站经现有的原生 OpenSSH 跳板连接。可私下复制 [跳板配置示例](../config/ssh/recovery-jump.conf.example)，分别固定跳板主机公钥和经独立渠道核验的新节点主机公钥。目标地址由跳板侧解析，只用于建立连接。跳板新专用账户只需到该目标 SSH 端口的 TCP 转发，可用 OpenSSH 的 `AllowTcpForwarding local` 与 `PermitOpen` 限定，使用 `MaxSessions 0` 关闭该账户的 shell 会话。
+
+```sh
+ssh -F ~/.ssh/ghostfleet-recovery.conf -t fleet-recovery-node
+# 在目标交互会话中
+su -
+```
+
+目标登录和本地提权的提示留在目标 SSH 会话。跳板只转发字节，无需保管目标密码或代理密钥。工作台若只有非交互命令接口，应使用独立的工作站交互客户端；若现有跳板与 LAN 直连均不可用，则用物理或带外控制台引导。验收至少读回一次目标普通身份，有安装需要时再读回 UID 0，然后运行原节点恢复命令。
 
 ## English — Updating an installed reporter (repair is not upgrade)
 
@@ -154,15 +175,26 @@ node scripts/check-presence-release.mjs \
 
 Exit `0` proves only that both **installer and bootstrap SHA-256 pins** match the Worker-advertised distribution. Exit `3` means a mismatch or unconfigured metadata; exit `4` means invalid input. The tool makes no API call, reads no token and performs no deployment. **Matching distribution pins do not prove any already-enrolled node's script or systemd unit was updated.** Reconcile its local `presence-install.json`, installed source/unit hashes, timer and snapshot receipts separately. If the pins differ, align the reviewed deployment first; do not reissue a reporting credential prematurely.
 
-To update an existing node:
+### Restore an original node after reinstall or update its reporter
 
-1. The instance owner first deploys the Worker assets containing the new console/app.js and installer, retains both build-generated GHOSTFLEET_INSTALLER_SHA256 and GHOSTFLEET_BOOTSTRAP_SHA256, and verifies the Panel pinned installer digest against the canonical LF build.
-2. In the protected Panel, locate the **existing node** and click **Reissue**. This rebinds the same node_uid; it does not create a second node. The Panel-generated command for an existing node automatically includes --replace.
-3. Reissue only when the target trusted terminal is ready and the operator can complete the update. Issuing a same-node ticket immediately revokes older outstanding tickets and clears the prior reporting digest / last-heartbeat projection, so the old reporter credential stops working at that point. SSH, OS accounts and provider permissions are unchanged.
-4. Run the generated command on that same node and enter the new short code when prompted. The installer verifies the pinned SHA, claims the ticket with expected_node_uid, then stops the old timer/service, writes the new config/reporter/units, reloads systemd, enables the timer and triggers an immediate report.
-5. Verify installer bytes/SHA, timer and service state, journal output, the new Panel heartbeat, and continued native SSH access.
+1. Deploy the matching Worker, Console and both pinned installer artifacts. Verify the reinstalled host's new SSH key via a trusted LAN, jump host or physical terminal. On systems with only `su`, start with `su -`.
+2. Select the existing node and click **Restore original node**. The command carries `--restore-node`. Issuance revokes prior unclaimed tickets for that UID. The old reporting credential remains valid until a successful claim.
+3. Run the command on the verified host. Enter the code at the hidden prompt. The server checks the ticket purpose and original UID before rotating the credential. The installer persists the credential, finishes its own files and systemd units, enables the timer and sends an immediate heartbeat.
+4. After `GF_ORIGINAL_NODE_HEARTBEAT_OK`, independently verify a fresh Panel receipt under the original UID and subsequent automatic heartbeats.
 
-If the claim outcome is uncertain or local replacement is interrupted after claim, do not blindly repeat the old command or create a new node. Reconcile the original node_uid in the Panel, issue another ticket for that same node, and use its fresh command and code. Because the old credential is invalidated at reissue, heartbeat reporting may be temporarily unavailable during a failed update; native SSH remains independent. Use repair only when the saved config/token is still valid and the local installation needs recovery; it cannot perform this version-upgrade flow.
+Once the credential has persisted, rerun the same command to resume locally without a new prompt or claim. If no credential from that attempt was saved and the claim outcome is uncertain, issue a new recovery ticket for the original UID. Legacy API reissue and `--replace` keep their original behavior. Recovery tickets have reporting authority only.
+
+For unattended recovery, have the authorized operator issue the original UID ticket and run the pinned bootstrap through a verified root channel. Use `--restore-code-stdin` with `--restore-node` and `--ticket`. Deliver the eight-digit code and one LF through private stdin. Keep the code out of arguments, environment variables, terminals, logs and persistent files. The same command can resume from a saved ticket with empty stdin. Interactive recovery still uses the hidden prompt.
+
+For an already enrolled Linux node with working reporting credentials, use the Console's **Copy upgrade command** and run it as root. The pinned command checks the existing node UID, reporting origin, install manifest and active timer. This upgrade replaces the reporter and its manifest, retaining credentials and units. If the new service run fails it restores the previous files. Retry the same pinned version after an interruption to reconcile a pending upgrade. Reapplying the same digest sends a fresh heartbeat without rewriting files. Verify a canary's new heartbeat and installed digest before widening the rollout. **Reporter version** shows the last heartbeat's version alongside its age and presence state.
+
+For a clean reinstall, independently recover and verify native access. Verify the restored Tailscale role, device identity, full MagicDNS name and actual SSH access. Reuse the Cloudflare Tunnel, verify connector health, then check the Worker SSH host pin and execute an approved SSH readback. Before restoring a K3s server, verify the original cluster, the surviving quorum, a usable snapshot and API/etcd reachability. The existing cluster operator handles any confirmed stale member, then independently verifies Ready, voting health and the original node role.
+
+### Recovery jump host after a reinstall
+
+The reinstalled node may have a new SSH host key and have lost prior authorized user keys. Use a trusted LAN or an interactive workstation session through an existing native OpenSSH jump host. Copy the [example profile](../config/ssh/recovery-jump.conf.example) privately and pin both server keys, verifying the new node key independently. The relay resolves the target locator and forwards TCP. A dedicated relay login can use `AllowTcpForwarding local`, a single destination in `PermitOpen` and `MaxSessions 0` to restrict it to forwarding.
+
+Run `ssh -F ~/.ssh/ghostfleet-recovery.conf -t fleet-recovery-node`, then `su -` on the target if required. Respond to target authentication and elevation prompts in the target SSH session. A command-only workbench needs an independent interactive client for this route. Use physical or out-of-band access when neither the trusted LAN nor an existing jump host reaches the node. Verify the target user and, where needed for installation, effective UID 0 before running the restore command.
 
 节点端持久写域仅为 `/etc/ghostfleet/presence.json`、`presence-install.json`、`/usr/local/libexec/ghostfleet-heartbeat.py` 和两个 `ghostfleet-heartbeat` systemd unit。运行时另有上文的固定 `/run/ghostfleet-heartbeat-services.json` 服务观测快照。config0600，凭据由 LoadCredential 送入临时身份。单次 HTTP 有超时和响应上限，不跟随重定向、不盲重试、不使用调用方代理环境。Timer 每次完成后约60秒再触发，开机首次约30秒；失败下轮重试上报，绝不重放纳管。
 
@@ -186,6 +218,6 @@ The panel-generated command uses verified HTTPS, rejects redirects, verifies the
 
 **DynamicUser and system-bus compatibility:** Some `dbus-daemon` versions cannot resolve a transient UID allocated by systemd's `DynamicUser`, causing an unprivileged `systemctl` system-bus query to fail with `Transport endpoint is not connected`. The reporter remains `DynamicUser=yes`. Each run first invokes one fixed local read-only probe through `ExecStartPre=!`; it uses UID 0 only to call `systemctl --system show` for the three configured allowlisted units. systemd's `!` prefix bypasses only `User=/Group=` credential switching; it does not bypass the empty `CapabilityBoundingSet=`, `NoNewPrivileges=yes`, or filesystem sandbox. The systemd manager opens `/run/ghostfleet-heartbeat-services.json` as root. The probe writes only credential-free JSON through its inherited stdout file descriptor and sets the file mode to 0644; the unit adds ReadWritePaths for this exact file only. The reporter uses `os.dup2(2, 1)` to replace the underlying stdout descriptor with the existing journald stderr stream before reading the root-owned snapshot as DynamicUser. Closing the Python stdout object alone does not close its underlying descriptor. Each probe truncates any previous snapshot and writes a monotonic timestamp; snapshots older than 30 seconds are treated as `unknown`. If the snapshot is missing or fails validation, service states fall back to `unknown` while heartbeat reporting continues. The probe has no shell, remote-command or service-control path.
 
-For an uncertain claim, reissue a ticket for the same node_uid, invalidating its former reporting credential. Do not create another node. Use `repair` only when a saved local credential exists but the local files or units need repair; it is not a software update. Use an explicit same-node reissue with `--replace` to install a newer reporter. Removal validates its manifest and refuses locally modified files. Panel reporting revocation and local uninstall are separate actions, neither revokes SSH. A panel outage does not terminate native SSH.
+Use `repair` when a valid local credential already exists and only the installed files or units need repair. To reinstall or update the reporter, follow **Restore original node** above. Removal validates its manifest and refuses locally modified files. Panel reporting revocation and local uninstall are separate actions. Native SSH remains available during a Panel outage.
 
 Presence uses server receipt time and only the latest local process observation. It is not NodeLifecycle.ACTIVE, external tunnel reachability or proof of inbound administration. Production domain/Access policy, protected-browser first use and root system-service installation remain separate live acceptance.
