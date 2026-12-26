@@ -124,6 +124,22 @@ add rule inet lab guard udp dport 8472 drop
 EOF
     guard "$n" 0
 done
+# Lose control on every member simultaneously. Cross the original kernel
+# lease boundary while checking real writes from a different voter each round.
+for round in 1 2 3 4 5 6; do
+    for n in 1 2 3; do guard "$n" 4; done
+    writer=$((round % 3 + 1))
+    reader=$(((round + 1) % 3 + 1))
+    test "$(members "$writer")" = "$original"
+    k "$writer" create configmap "control-$round" --from-literal=round="$round"
+    test "$(k "$reader" get configmap "control-$round" -o jsonpath='{.data.round}')" = "$round"
+    echo "control outage: round=$round committed and read back"
+    if [ "$round" != 6 ]; then sleep 20; fi
+done
+schedule 1 control-loss
+test "$(k 2 get pod control-loss -o jsonpath='{.spec.nodeName}')" = fixture-worker
+for n in 1 2 3; do guard "$n" 0; done
+echo "control restored"
 exercise(){
     local absent=$1 reboot=$2 live=$3
     echo "scenario absent=$absent reboot=$reboot live=$live"
