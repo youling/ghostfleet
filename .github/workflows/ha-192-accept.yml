@@ -12,9 +12,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 10
       - name: Reproduce baseline and check all control transitions
         run: |
           test "$(git rev-parse HEAD:k3s/ha)" = b1f6f6421b8e6e8be4fd88097b895805ff3e2175
           git show 583f3ce9b1c4a834fc7603ab6e30f7821c318c6e:k3s/ha/peer_guard.py > "$RUNNER_TEMP/before.py"
           PYTHONPATH="$PWD/k3s/ha:$RUNNER_TEMP" python3 -B .github/ha-192-accept.py
+      - name: Check pinned real CLI output against a synthetic Unix socket
+        run: |
+          for version in 1.104.7 1.106.4; do
+            case "$version" in
+              1.104.7) digest=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c ;;
+              1.106.4) digest=b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1 ;;
+            esac
+            name="tailscale_${version}_amd64"
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/ts.tgz" "https://pkgs.tailscale.com/stable/$name.tgz"
+            echo "$digest  $RUNNER_TEMP/ts.tgz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/ts.tgz" -C "$RUNNER_TEMP" "$name/tailscale"
+            "$RUNNER_TEMP/$name/tailscale" version | head -1
+            PYTHONPATH="$PWD/k3s/ha" python3 -B .github/ha-192-cli.py "$RUNNER_TEMP/$name/tailscale"
+          done
