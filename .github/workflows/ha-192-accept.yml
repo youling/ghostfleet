@@ -1,0 +1,20 @@
+name: HA 192 independent expectations
+on:
+  push:
+    branches: [test/ha-192-acceptance]
+permissions:
+  contents: read
+jobs:
+  Linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Reproduce baseline and check all control transitions
+        run: |
+          test "$(git rev-parse HEAD:k3s/ha)" = b1f6f6421b8e6e8be4fd88097b895805ff3e2175
+          git show 583f3ce9b1c4a834fc7603ab6e30f7821c318c6e:k3s/ha/peer_guard.py > "$RUNNER_TEMP/before.py"
+          PYTHONPATH="$PWD/k3s/ha:$RUNNER_TEMP" python3 -B .github/ha-192-accept.py
