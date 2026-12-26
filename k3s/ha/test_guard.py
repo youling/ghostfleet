@@ -22,7 +22,8 @@ def fixture(me, missing=0):
         dns[host] = {address}
         if i != missing:
             nodes[str(i)] = dict(DNSName=host + ".", ID=b["node_id"], Tags=[b["tag"]],
-                                 Online=True, InNetworkMap=True, TailscaleIPs=[address])
+                                 Online=True, InNetworkMap=True, TailscaleIPs=[address],
+                                 PublicKey="nodekey:" + str(i) * 64)
     status = dict(Self=nodes.pop(str(me)), Peer=nodes, BackendState="Running")
     return bindings, bindings[me-1]["node_uid"], status, {f"100.80.0.{me}"}, dns
 
@@ -124,11 +125,13 @@ class GuardTest(unittest.TestCase):
 
     def test_clear_on_failed_observation_or_apply(self):
         args = SimpleNamespace(table="fixture")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         for failure in (True, False):
-            with patch.object(guard, "observe", return_value=([], {}), side_effect=OSError if failure else None), \
+            with patch.object(guard, "plan", return_value=([], {}, {}), side_effect=OSError if failure else None), \
                     patch.object(guard, "replace", side_effect=[None] if failure else [OSError, None]) as writer, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(guard.reconcile(args), 1)
+                self.assertEqual(guard.reconcile(args, run_dir=Path(tmp.name)), 1)
                 writer.assert_called_with("fixture", [])
                 self.assertEqual(json.loads(err.getvalue())["set"], "cleared")
 
