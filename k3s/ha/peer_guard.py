@@ -230,62 +230,51 @@ def recent(seen, endpoint, now, window):
 def plan(args, window, previous, report):
     started = boottime() if window else 0
     local, peers, excluded = observe(args, bool(window))
-    report.update(self_online=local.online, excluded=excluded, continued={},
-                  self_online_age_s=0 if local.online else None)
-    seen = {}
-    if local.online:
-        if local.identity:
-            seen[local.identity] = started
-    else:
-        require(recent(previous, local, started, window), "self_unconfirmed")
-        seen[local.identity] = previous[local.identity]
-        report["self_online_age_s"] = started - previous[local.identity]
-
-    # Only the very same pair can continue. An online change of local identity
-    # must not carry forward the remote half of an old grant.
+    self_online = local.online
+    report.update(self_online=self_online, excluded=excluded, continued={})
     if not recent(previous, local, started, window):
-        previous = {}
-    pending = {}
-    for uid, peer in peers.items():
-        if local.online and peer.online:
-            if window and local.identity and peer.identity:
-                seen[peer.identity] = started
-        elif recent(previous, peer, started, window):
-            pending[uid] = peer
-        else:
-            excluded[uid] = "no_recent_pair"
+        require(local.online, "self_unconfirmed")
+        previous = {}  # A new local identity cannot inherit any old pair.
 
-    if pending:
+    # If any pair needs a probe, cover every eligible peer in that round.
+    # Control status can change on another link during the probe.
+    eligible = {uid: p for uid, p in peers.items() if recent(previous, p, started, window)}
+    online = {uid: p.online for uid, p in peers.items()}
+    replies = {}
+    if eligible and (not local.online or not all(p.online for p in eligible.values())):
         with ThreadPoolExecutor(max_workers=8) as pool:
-            replies = dict(zip(pending, pool.map(probe, [p.ip for p in pending.values()])))
-        # Bind each response to the same device and address on both sides of the probe.
+            replies = dict(zip(eligible, pool.map(probe, [p.ip for p in eligible.values()])))
         after, current, rejected = observe(args, True)
         require(after.identity == local.identity, "self_changed")
-        if local.online and not after.online:
-            require(recent(previous, local, started, window), "self_unconfirmed")
-            seen[local.identity] = previous[local.identity]
-            report.update(self_online=False, self_online_age_s=started - previous[local.identity])
-            local = after
+        self_online = local.online and after.online
+        report["self_online"] = self_online
         for uid, peer in peers.items():
             check = current.get(uid)
-            if (not check or check.identity != peer.identity or check.ip != peer.ip or
-                    (uid not in pending and not (local.online and check.online))):
+            if not check or check.identity != peer.identity or check.ip != peer.ip:
                 excluded[uid] = rejected.get(uid, "changed")
-                seen.pop(peer.identity, None)
-            elif uid in pending:
-                seen[peer.identity] = previous[peer.identity]
-                if not replies[uid]:
-                    excluded[uid] = "no_tsmp"
+            else:
+                online[uid] = peer.online and check.online
 
     now = boottime() if window else 0
-    if not local.online:
+    seen, leases = {}, {}
+    if self_online:
+        if local.identity:
+            seen[local.identity] = started
+        report["self_online_age_s"] = 0
+    else:
         require(recent(previous, local, now, window), "self_expired")
-    leases = {}
+        seen[local.identity] = previous[local.identity]
+        report["self_online_age_s"] = now - previous[local.identity]
+
     for uid, peer in peers.items():
         if uid in excluded:
             continue
         ttl = LEASE
-        if uid in pending:
+        degraded = not (self_online and online[uid])
+        if degraded:
+            if uid not in eligible:
+                excluded[uid] = "no_recent_pair"
+                continue
             age = now - previous[peer.identity]
             ttl = min(ttl, window - age - CALL_TIMEOUT - 1)
         for endpoint in (local, peer):
@@ -293,11 +282,16 @@ def plan(args, window, previous, report):
                 ttl = min(ttl, int(endpoint.expires - time.time()) - CALL_TIMEOUT)
         if ttl <= 0:
             excluded[uid] = "lease_expired"
-            seen.pop(peer.identity, None)
             continue
-        if uid in pending:
-            report["continued"][uid] = dict(both_online_age_s=age, peer_online=peer.online,
+        if degraded:
+            seen[peer.identity] = previous[peer.identity]
+            if not replies.get(uid):
+                excluded[uid] = "no_tsmp"
+                continue
+            report["continued"][uid] = dict(both_online_age_s=age, peer_online=online[uid],
                                             tsmp=True, lease_s=ttl)
+        elif window and local.identity and peer.identity:
+            seen[peer.identity] = started
         leases[peer.ip] = ttl
     return sorted((ip, local.ip) for ip in leases), leases, seen
 

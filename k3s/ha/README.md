@@ -4,6 +4,23 @@
 
 三票需要两票。缺一台时其余两台可提交，选主期间可能短暂停顿。此时再重启一台会暂失多数，写请求可能超时。用原请求标识查回结果后再决定是否重试。服务进程也可能因丢失选主而退出，须保留原生服务的失败重启机制。启动通过只说明允许尝试启动，不表示 API、仲裁、调度或容器运行正常。
 
+## 控制连接中断时保留原对端
+
+[Tailscale 的 Self.Online](https://github.com/tailscale/tailscale/blob/v1.106.4/ipn/ipnlocal/local.go#L1505-L1510) 取自[控制长轮询状态](https://github.com/tailscale/tailscale/blob/v1.106.4/health/health.go#L657-L695)。多台同时报告离线时，原检查会清空各自的对端。仅停止写规则也会在最后一次续租 90 秒后失去通信。
+
+**默认保持严格模式。** 经宿主维护方确认可接受的撤销延迟后，在两个调用方共用的 `ha.env` 中显式设置 `GF_HA_CONTINUITY_SECONDS`。`0` 关闭，最多 `1800` 秒。示例实验用 1800。批准的时长须覆盖检测和恢复所需时间，且不得超过业务可承受的风险窗口。控制端尚未送达的撤销无法由本地发现。计时从守护上次看到双方同时在线且核验通过的那轮开始，不能换算为上游最后同步时间。
+
+| 本轮观察 | 原成员与对端的处理 |
+|---|---|
+| 双方均在线 | 重新核验现有登记。成功写入后在本机本次开机的 `/run` 留下身份摘要和观测时刻。 |
+| 本机或对端明确离线 | 必须匹配同一开机期、同一表、同一时限内的原身份和地址。探测前后均核对设备、节点公钥、名称、角色、网络映射、密钥有效期、地址唯一性、完整 DNS 和本机接口。每个降级对端本轮还须返回目标 IP 的 [TSMP](https://tailscale.com/docs/reference/ping-types) 应答。 |
+| 探测失败 | 本轮排除该端。原时限内可重新探测。回包不能延长时限。 |
+| 本机身份冲突、离线冷启动或本机证明过期 | 拒绝启动，尝试清空专用集合。远端单独失效只撤下该端。撤下后不能靠旧记录重新承认换机、换钥或换址。 |
+
+**先在隔离环境验收两个入口。** 启动前与定时刷新必须共用同一脚本、锁、表和宿主 `/run`。只调用无状态 `select()`、另行提前拒绝离线或遇到降级仍清空的适配器，均未接入。切换前先在控制正常时验证双方在线、`checkpoint=saved` 和各对端实际集合。读回 `self_online`、`self_online_age_s`、`continued` 中各端双在线观测年龄、探测结果和租期，另查 `excluded`、原投票 ID、leader、写入查回与节点续租。只有通过 `nft` 写入的合格项才报告续租。探测通过不能证明服务证书、投票或调度正常。
+
+回退时在控制连接正常、原身份和集合已复核的前提下，两入口同步设为 `0`，复跑并读回。恢复严格模式后控制断联会再次阻断。禁止在多端失联时同时切换或回放旧地址。
+
 ## 升级与回退
 
 1. 逐台升级。先确认独立救援、备份与恢复演练、当前集群和本机 etcd 成员 ID、原数据挂载与配置、服务重启策略、规则前像及唯一写者。失去多数时先在原盘恢复足够的原成员。不要同时重启两台。若当前仅两票健康，优先热切换对端集合，避免为验证而重启。投票替换另行处理。
@@ -57,10 +74,19 @@ ExecStartPre=/usr/bin/python3 -I /usr/local/lib/ghostfleet/peer_guard.py --bindi
 
 Opt-in for existing Linux K3s embedded-etcd servers. The guard checks for a nonempty database and WAL. Verify the mounted data directory, original member, runtime addresses and certificate separately. It cannot validate a snapshot or repair a lost database. Never reset, rejoin, rename or replace a voter on a failed check. See [K3s embedded etcd](https://docs.k3s.io/datastore/ha-embedded).
 
-- An invalid profile, untrusted Self, failed local DNS/interface check or missing data blocks local startup. Each remote must independently match its device ID, role, unique name, online network map entry, unique IPv4 ownership and DNS. Conflicts affect each claimant. A missing peer, a reinstalled device with the old name or a failed remote lookup removes that peer alone. Zero trusted peers still permits the original process to start. No network observation establishes a vote.
-- A locked oneshot replaces only source/destination pairs in the dedicated set in one nft transaction. Failed observations or updates trigger an empty-set attempt and nonzero exit. If the write fails, confirm actual state independently. Leases expire 90 seconds after the last successful installation, even if the 20-second renewal stops. Monitor failed refreshes. The window starts at installation, not at an upstream change. Provider visibility and DNS freshness still matter.
+- An invalid profile, untrusted Self, failed local DNS/interface check or missing data blocks local startup. Each remote must independently match its device ID, role, unique name, network map entry, unique IPv4 ownership and DNS. Conflicts affect each claimant. A missing peer, a reinstalled device with the old name or a failed remote lookup removes that peer alone. Zero trusted peers still permits the original process to start. No network observation establishes a vote.
+- A locked oneshot replaces only source/destination pairs in the dedicated set in one nft transaction. Failed observations or updates trigger an empty-set attempt and nonzero exit. If the write fails, confirm actual state independently. Leases expire at most 90 seconds after the last successful installation, even if the 20-second renewal stops. Monitor failed refreshes. The window starts at installation, not at an upstream change. Provider visibility and DNS freshness still matter.
 - Upgrade one host at a time using the transaction and units above. Verify backup recovery, independent access, single ownership, live handles and unchanged rule bodies before applying. Keep unrelated rules and original data. Avoid restarting a second voter while one is down. Three voters tolerate one loss, with possible election delay. A second outage temporarily prevents commits. Keep native restart on failure for survivors that exit during election loss. Reconcile timed-out writes by ID. Check both APIs, original voter IDs, leader, independent write readback and fresh scheduling.
 - To roll back, stop the timer and drain the writer. Restore only the previous hooks and two rules, excluding stale or unverified sources. Restore the persistent firewall baseline too. If identity is uncertain, empty the dedicated set and use independent rescue. Reinstalling an all-peer gate during a peer outage can block restart again. Keep a verified partial-recovery path available.
+
+### Bounded continuity during control loss
+
+The strict default (`GF_HA_CONTINUITY_SECONDS=0`) still requires online status. Only the host owner can opt in via the shared environment file. The CLI override is `--continuity-seconds`. The ceiling is 1800 seconds, also used by the lab. A remote revocation may be invisible during loss of control. Choose the window according to the acceptable delay. Its origin is the guard's last validated **both-online observation**, not an upstream policy timestamp. No heartbeat or probe can move that origin while either side remains offline.
+
+* Use the same guarded entry point for pre-start and refresh. A wrapper that calls only `select()`, pre-rejects offline status or flushes on degradation will still fail. Both callers need the same lock, host `/run`, table, window and original member data. Check CLI support for `tailscale ping --tsmp --c=1 --timeout=3s` before rollout.
+* After a successful online refresh, `/run/ghostfleet-ha.TABLE.json` holds boot-scoped fingerprints and boot-clock samples. Never import or restore it. Check `checkpoint=saved` and read the live set. A missing checkpoint, a reboot or a changed window requires new online verification. Losing checkpoint writes does not undo a successful nft transaction. An unconfirmed checkpoint needs investigation.
+* Explicit offline status requires the original device and key, binding, role, IP ownership, interface, network map, DNS and unexpired key on both sides. Only a matching WireGuard-level TSMP reply between observations permits a degraded lease. The probe bypasses the OS network stacks. A missed reply excludes only that peer for the round. A changed binding invalidates its old proof. The remaining budget shortens the final lease, reserving time for the nft call. The 90-second cap still applies.
+* Alert on degraded operation, failed refreshes and approaching deadlines. Read `self_online`, `self_online_age_s`, per-peer `continued` and `excluded` separately from actual set readback, service authentication, voter IDs, leader, write readback and advancing Node leases. A cold offline Self or an expired local proof blocks startup and triggers an empty-set attempt. Roll back both callers to zero only after control recovery and independent readback. Strict mode restores the original outage risk.
 
 ## 隔离测试 / Isolated tests
 
@@ -70,6 +96,6 @@ python3 -B -m unittest discover -s k3s/ha
 sudo env CHECK_EXPIRY=1 bash k3s/ha/lab.sh /opt/lab/k3s
 ```
 
-仅使用一次性实验机。额外需要 Bash、curl、util-linux、独立网络及挂载命名空间、veth、bridge、足够内存。实验会创建全新的三成员测试集群。测试使用合成设备、DNS 和工作节点，实际运行 nftables、K3s Server、内嵌 etcd、API 和调度器。检查 Pod 绑定，不运行容器。无真实凭据或生产集群接入。
+默认单元测试使用合成时钟模拟三端同时失联超过 16 分钟、接近到期、超时与恢复。以下特权实验仅使用一次性实验机。额外需要 Bash、curl、util-linux、独立网络及挂载命名空间、veth、bridge、足够内存。实验会创建全新的三成员测试集群。三端同时失联六轮，间隔 20 秒，跨越原 90 秒租约，轮换写入、异端查回并检查调度。测试使用合成设备、控制状态、TSMP 回包、DNS 和工作节点，实际运行 nftables、K3s Server、内嵌 etcd、API 和调度器。检查 Pod 绑定，不运行容器。无真实凭据或生产集群接入。
 
-Use a disposable VM with Bash, curl, util-linux, namespace support, veth, bridge and enough RAM. The optional lab creates a fresh three-voter fixture inside private namespaces. Provider data, DNS and the worker Node are synthetic. nftables, K3s servers, embedded etcd, API and scheduler are real. Each scenario removes a different server, checks single-loss scheduling, stops another, checks failed writes and absence after recovery, and verifies fresh bindings with the original voter IDs. No kubelet, image pull, running container, production service manager or live tailnet is tested.
+Use a disposable VM with Bash, curl, util-linux, namespace support, veth, bridge and enough RAM. The optional lab creates a fresh three-voter fixture inside private namespaces. The unit suite advances a simulated clock through a simultaneous outage of over 16 minutes and the deadline. In the VM lab, provider data, TSMP replies, DNS and the worker Node are synthetic. Six rounds separated by 20 seconds exercise real writes, cross-voter reads and a scheduling check across the original lease boundary. nftables, K3s servers, embedded etcd, API and scheduler are real. Each scenario removes a different server, checks single-loss scheduling, stops another, checks failed writes and absence after recovery, and verifies fresh bindings with the original voter IDs. No kubelet, image pull, running container, production service manager or live tailnet is tested.
