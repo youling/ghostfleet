@@ -1,8 +1,11 @@
 """Synthetic authenticated channels over a local socket pair. No listeners."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 import socket
+from threading import Event
 import unittest
+from unittest.mock import patch
 
 import adapter
 import fixed
@@ -16,8 +19,8 @@ class Transport(unittest.TestCase):
     wait = test_fixed.TestFixed.wait
     call = test_fixed.TestFixed.call
 
-    def slot(self, data=b"normal"):
-        self.setup_slot(data)
+    def slot(self, data=b"normal", **options):
+        self.setup_slot(data, **options)
         self.generation = fixed.receipt(self.root, self.spec)["generation"]
         self.binding = adapter.Binding(self.root.resolve(), "fixture", "op-1", self.spec, self.generation)
 
@@ -25,6 +28,9 @@ class Transport(unittest.TestCase):
         req = dict(protocol=fixed.PROTOCOL, action=action, operation_id="op-1", spec_digest=self.spec)
         req.update(changes)
         return fixed.canonical(req)
+
+    def grant(self, actor, actions, target="fixture"):
+        return adapter.Grant(actor, target, frozenset(actions), self.binding)
 
     def send(self, action, actor, lose_reply=False):
         grants = {"a": {"start", "cancel"}, "b": {"status", "read"}}
@@ -38,7 +44,7 @@ class Transport(unittest.TestCase):
                 body = stream.read(1025)
             if lose_reply:
                 client.close()
-            out = adapter.exchange(self.binding, lambda: (actor, "fixture", grants[actor]), body)
+            out = adapter.exchange(self.binding, lambda: self.grant(actor, grants[actor]), body)
             if lose_reply:
                 return
             server.sendall(out)
@@ -73,12 +79,12 @@ class Transport(unittest.TestCase):
     def test_reject_cross_binding_and_malformed(self):
         self.slot()
         good = self.wire("start")
-        auth = lambda: ("a", "fixture", {"start"})
+        auth = lambda: self.grant("a", {"start"})
         for bad in [self.wire("start", principal="a"), self.wire("start", root="."),
                     self.wire("start", spec_digest="0"*64), self.wire("start", argv=[]),
                     good[:-1]+b',"action":"start"}', b"["*1025, b"null", b"\xff"]:
             self.assertEqual(json.loads(adapter.exchange(self.binding, auth, bad))["state"], "DENIED")
-        for bad in [("a", "fixture", set()), ("a", "other", {"start"}), ("b", "fixture", {"start"})]:
+        for bad in [self.grant("a", set()), self.grant("a", {"start"}, "other"), self.grant("b", {"start"})]:
             self.assertEqual(json.loads(adapter.exchange(self.binding, lambda: bad, good))["state"], "DENIED")
         self.assertEqual(self.send("read", "a")["state"], "DENIED")
         self.binding = replace(self.binding, generation="a"*32)
@@ -89,7 +95,7 @@ class Transport(unittest.TestCase):
 
     def test_fresh_auth_each_exchange_and_missing_receipt(self):
         self.slot()
-        actors = iter([("b", "fixture", {"read"}), ("b", "fixture", set())])
+        actors = iter([self.grant("b", {"read"}), self.grant("b", set())])
         def read():
             return json.loads(adapter.exchange(self.binding, lambda: next(actors), self.wire("read")))
         self.assertEqual(read()["state"], "READY")
@@ -97,3 +103,139 @@ class Transport(unittest.TestCase):
         (self.root / "state/receipt.json").unlink()
         self.assertEqual(self.send("start", "a")["state"], "UNKNOWN")
         self.assertFalse((self.root / "count").exists())
+
+    def test_discovery_intersects_roles_and_grants_without_side_effects(self):
+        self.slot()
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns)
+                  for p in self.root.rglob("*") if p.is_file()}
+        all_actions = {"start", "cancel", "status", "read", "other"}
+        for actor, grants, expected in [
+                ("a", all_actions, ["start", "cancel"]), ("b", all_actions, ["status", "read"]),
+                ("b", {"status"}, ["status"]), ("b", {"start"}, []), ("b", set(), []),
+                ("unrelated", all_actions, [])]:
+            with self.subTest(actor=actor, grants=grants):
+                auth = lambda: self.grant(actor, grants)
+                self.assertEqual(adapter.discover(self.binding, auth),
+                                 dict(protocol=fixed.PROTOCOL, actions=expected) if expected else None)
+                for action in all_actions.difference(expected):
+                    response = adapter.exchange(self.binding, auth, self.wire(action))
+                    self.assertEqual(json.loads(response), dict(state="DENIED", retry_submit=False))
+        self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns)
+                                  for p in self.root.rglob("*") if p.is_file()})
+
+    def test_unbound_legacy_and_cross_slot_grants_fail_closed(self):
+        self.slot()
+        binding = self.binding
+        grant = self.grant("b", {"status", "read"})
+        wrong = [replace(binding, **{field: value}) for field, value in (
+            ("root", binding.root.parent), ("node_uid", "other"), ("operation_id", "other"),
+            ("spec_digest", "0"*64), ("generation", "f"*32))]
+        invalid = [(None, grant), (binding, None), (binding, ("b", "fixture", {"read"})),
+                   (binding, replace(grant, binding=None)), (binding, replace(grant, target="other"))]
+        invalid.extend((binding, replace(grant, binding=b)) for b in wrong)
+        self.slot()  # A second valid slot, same actors, target and operation name, new generation.
+        invalid.append((self.binding, grant))
+        for slot, decision in invalid:
+            with self.subTest(slot=slot, decision=decision):
+                auth = lambda: decision
+                self.assertIsNone(adapter.discover(slot, auth))
+                body = self.wire("read", spec_digest=slot.spec_digest if slot else self.spec)
+                self.assertEqual(json.loads(adapter.exchange(slot, auth, body)),
+                                 dict(state="DENIED", retry_submit=False))
+        for field in ("actor_ref", "binding", "generation", "handle"):
+            bad = self.wire("read", **{field: "a"})
+            self.assertEqual(json.loads(adapter.exchange(binding, lambda: grant, bad))["state"], "DENIED")
+
+    def test_reauthenticate_and_apply_separate_windows(self):
+        self.slot(cancel_window=True)
+        original = self.grant("a", {"start", "cancel"})
+        grants = iter([original, None, original])
+        auth = lambda: next(grants)
+        self.assertEqual(adapter.discover(self.binding, auth)["actions"], ["start", "cancel"])
+        self.assertEqual(json.loads(adapter.exchange(self.binding, auth, self.wire("start")))["state"],
+                         "DENIED")
+        self.p["dispatch_enabled"] = False
+        self.save()
+        self.assertEqual(adapter.discover(self.binding, auth)["actions"], ["cancel"])
+        self.assertEqual(self.send("start", "a")["state"], "DENIED")
+        self.p["dispatch_enabled"] = True
+        self.save()
+        submit = lambda: original
+        observer = lambda: self.grant("b", {"status", "read"})
+        with patch.object(fixed.time, "time", return_value=self.p["submit_until"]):
+            self.assertEqual(adapter.discover(self.binding, submit)["actions"], ["cancel"])
+            self.assertEqual(self.send("start", "a")["state"], "DENIED")
+        with patch.object(fixed.time, "time", return_value=self.p["cancel_until"]):
+            self.assertIsNone(adapter.discover(self.binding, submit))
+            self.assertEqual(self.send("cancel", "a")["state"], "DENIED")
+            self.assertEqual(adapter.discover(self.binding, observer)["actions"], ["status", "read"])
+        with patch.object(fixed.time, "time", return_value=self.p["observe_until"]):
+            self.assertIsNone(adapter.discover(self.binding, observer))
+            self.assertEqual(self.send("read", "b")["state"], "DENIED")
+        self.assertFalse((self.root / "count").exists())
+
+    def test_stale_or_missing_receipt_hides_actions_and_never_dispatches(self):
+        self.slot()
+        original = self.binding
+        for missing in (False, True):
+            if missing:
+                self.binding = original
+                (self.root / "state/receipt.json").unlink()
+            else:
+                self.binding = replace(original, generation="f"*32)
+            for actor, action in [("a", "start"), ("b", "read")]:
+                self.assertIsNone(adapter.discover(self.binding, lambda: self.grant(actor, {action})))
+                result = self.send(action, actor)
+                self.assertEqual((result["state"], result["retry_submit"]), ("UNKNOWN", False))
+                self.assertNotIn("result_ref", result)
+            self.assertFalse((self.root / "count").exists())
+
+    def test_receipt_must_still_match_original_work_and_input(self):
+        self.slot()
+        receipt = fixed.receipt(self.root, self.spec)
+        observer = lambda: self.grant("b", {"read"})
+        for key in ("work", "node_uid", "operation_id", "session_generation",
+                    "executor", "input_sha256", "launcher_sha256"):
+            with self.subTest(key=key):
+                fixed.write(self.root, {**receipt, key: "other"})
+                self.assertIsNone(adapter.discover(self.binding, observer))
+                self.assertEqual(self.send("read", "b")["state"], "UNKNOWN")
+                self.assertEqual(self.send("start", "a")["state"], "UNKNOWN")
+                self.assertFalse((self.root / "count").exists())
+
+    def test_original_observer_reconciles_without_resubmission(self):
+        self.slot()
+        # Pause after durable reservation, before the monitor can own the lease.
+        reserved, proceed = Event(), Event()
+        popen = fixed.subprocess.Popen
+
+        def delayed_monitor(*args, **kwargs):
+            if "monitor" in args[0]:
+                reserved.set()
+                if not proceed.wait(10):
+                    raise TimeoutError("monitor barrier")
+            return popen(*args, **kwargs)
+
+        with ThreadPoolExecutor(1) as pool, patch.object(fixed.subprocess, "Popen", delayed_monitor):
+            start = pool.submit(self.send, "start", "a", lose_reply=True)
+            try:
+                self.assertTrue(reserved.wait(10))
+                early = self.send("status", "b")
+            finally:
+                proceed.set()
+            self.assertIsNone(start.result(timeout=10))
+        self.assertEqual((early["state"], early["retry_submit"]), ("UNKNOWN", False))
+        self.wait("SUCCEEDED")
+        status = self.send("status", "b")
+        result = self.send("read", "b")
+        for reply in (early, status, result):
+            for key in ("node_uid", "operation_id", "spec_digest", "generation"):
+                self.assertEqual(reply[key], getattr(self.binding, key))
+            self.assertFalse(reply["retry_submit"])
+        for reply in (early, status):
+            self.assertNotIn("result_ref", reply)
+            self.assertNotIn("result_sha256", reply)
+        self.assertEqual(result["state"], "SUCCEEDED")
+        self.assertEqual(result["result_ref"], self.generation + "/result.bin")
+        self.assertEqual(result["result_sha256"], fixed.digest(b"synthetic"))
+        self.assertEqual((self.root / "count").read_bytes(), b"1")
