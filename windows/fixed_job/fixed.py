@@ -143,6 +143,34 @@ def snapshot(root, spec):
     return r
 
 
+def action_denial(p, principal, action, now):
+    """One policy for the local catalogue and every invocation, including under lock."""
+    if action in ("status", "read"):
+        role, deadline = "observer", p["observe_until"]
+    elif action in ("start", "cancel"):
+        role, deadline = "submitter", p["submit_until"]
+        if action == "cancel":
+            deadline = p.get("cancel_until", deadline)
+    else:
+        return "DENIED"
+    if principal != p[role]:
+        return "DENIED"
+    if now >= deadline:
+        return "EXPIRED"
+    if action == "start" and not p["dispatch_enabled"]:
+        return "REVOKED"
+    return None
+
+
+def check_generation(root, spec, p, generation):
+    current = receipt(root, spec)
+    require(current["generation"] == generation and current.get("protocol") == PROTOCOL
+            and all(current.get(k) == p[k] for k in (
+                "work", "node_uid", "operation_id", "session_generation",
+                "executor", "input_sha256", "launcher_sha256")),
+            "STALE")
+
+
 def invoke(root, principal, request, *, expected_generation=None):
     """principal comes from the authenticated transport, never from request."""
     root = Path(root).resolve(strict=True)
@@ -154,18 +182,13 @@ def invoke(root, principal, request, *, expected_generation=None):
 
     def authorize():
         p, spec = policy(root)
-        require(principal == p["observer" if observe else "submitter"], "DENIED")
-        deadline = p["observe_until" if observe else "submit_until"]
-        if action == "cancel":
-            deadline = p.get("cancel_until", deadline)
-        require(time.time() < deadline, "EXPIRED")
+        denial = action_denial(p, principal, action, time.time())
+        if denial:
+            raise ValueError(denial)
         require(request["operation_id"] == p["operation_id"], "OPERATION")
         require(request["spec_digest"] == spec, "CONFLICT")
         if expected_generation is not None:
-            current = receipt(root, spec)
-            require(current["generation"] == expected_generation and current.get("protocol") == PROTOCOL
-                    and all(current.get(k) == p[k] for k in ("node_uid", "operation_id", "session_generation")),
-                    "STALE")
+            check_generation(root, spec, p, expected_generation)
         return p, spec
 
     p, spec = authorize()
@@ -187,10 +210,8 @@ def invoke(root, principal, request, *, expected_generation=None):
                     r["cancel_requested"] = True
                 write(root, r)
             elif r["state"] == "READY":
-                require(p["dispatch_enabled"], "REVOKED")
                 validate(root, spec, r["generation"])
                 p, spec = authorize()
-                require(p["dispatch_enabled"], "REVOKED")
                 r.update(state="RESERVED", accepted=time.time())
                 write(root, r)
                 # Lost replies or launch failures never reset a durable reservation.

@@ -4,11 +4,17 @@
 
 ## 传输适配 / Transport adapter
 
-在受保护的本地配置中保存 `adapter.Binding(root, node_uid, operation_id, spec_digest, generation)`。后两项取自首次准备和初始回执，丢失后禁止从请求或替换目录重新推断。在受信进程内部调用 `adapter.exchange(binding, authenticate, body)`，接收最多 1024 字节 UTF-8 JSON，返回 JSON 字节。每次由传输层重新认证，回调返回独立主体、实际目标 UID 和当前允许动作集合组成的三元组，拒绝时返回 None。禁止把客户端自报的主体、目录、路由或预算传给回调。路由、预算引用和会话代次已经绑定在规格中，其实际执行仍须由获准的启动器证明。
+受信端单独保存 `Binding(root, node_uid, operation_id, spec_digest, generation)`。规格绑定 Work、原提交者、独立观察者、会话代次和输入。每次 `authenticate()` 以调用者自己的身份核对用途、原受理对象、目标、动作、有效期与撤销状态，从受保护记录解析原绑定，返回 `adapter.Grant(actor, target, frozenset(actions), binding)`。不确定就返回 `None`。禁止按请求构造授权，禁止用观察者重算提交键或让其冒认提交者。仅有句柄或旧三元组不能证明对象授权，旧回调须迁移。传输层负责认证及授权记录的保管。
 
-丢失回复时，独立观察者用相同 operation_id 和 spec_digest 调 status，再调 read 核对同一代次和结果摘要。仅 read 返回成功结果引用。UNKNOWN 保留现场，禁止自动重投。DENIED 表示本次请求未获受理，不能推断之前的请求未运行。
+`adapter.discover(binding, authenticate)` 只返回协议与当前动作，空集或无法核验时返回 `None`，上层应省略该条目。提交者最多见 `start/cancel`，观察者最多见 `status/read`。动作还受本次授权、各自期限和停派开关约束。相同视图应供节点列表、工具目录和能力提示使用，不缓存为凭证。`adapter.exchange(binding, authenticate, body)` 每次重新验证。请求仍限 1024 字节 UTF-8 JSON，不新增网络入口。
 
-Persist the slot, verified target, operation, prepared spec digest and original receipt generation outside the request. Call `exchange` once per bounded frame. On every call the authenticated channel supplies a fresh tuple of actor, target UID and permitted action set, or None. Bind identity and permissions to that channel. Never use a caller-selected profile or directory. Reconnect as the independent observer and use status/read on the same operation and digest. UNKNOWN requires reconciliation. DENIED says nothing about earlier attempts. Only read yields successful result references. Local socket-pair tests exercise dropped replies with synthetic identities, without deploying a listener or verifying live authentication, model budget or session continuity.
+无原绑定、主体不符或跨对象请求返回 `DENIED`，不表明先前的请求未执行。有效绑定下回执遗失或代次不符返回 `UNKNOWN`，禁止重投。丢响应后，独立观察者在原绑定上用相同操作与摘要调用 `status` 再 `read`。仅成功的 `read` 返回结果引用和摘要。停派后连重复的 `start` 也拒绝，查回沿观察通道。
+
+Persist the original `Binding(root, node_uid, operation_id, spec_digest, generation)` outside the request. The specification binds the work, submitter, observer, session generation and input. On every call the trusted channel authenticates the actual caller and checks purpose, original object, target, actions, expiry and revocation. Resolve the original slot from protected records and return `adapter.Grant(actor, target, frozenset(actions), binding)` or `None`. Never recompute the key as the observer or accept a claimed actor. A handle or the legacy three-tuple cannot authorize a slot. Migrate old callbacks.
+
+`adapter.discover(binding, authenticate)` returns just the protocol and current actions. Omit the entry on `None`. Intersect grants with role and deadlines. Only the submitter can start or cancel. Only the observer can check status or read. Use the same view for node lists, tool lists and capability hints. Each `adapter.exchange(binding, authenticate, body)` rechecks access independently. The UTF-8 JSON frame remains limited to 1024 bytes.
+
+Missing or mismatched grants yield `DENIED`, which says nothing about previous attempts. A missing or stale receipt for an authorized slot yields `UNKNOWN`. Reconcile without resubmitting. After a lost response the observer checks the original operation and digest with status then read. Only a successful read returns the result reference and digest. Disabling dispatch also denies repeat starts. Socket-pair tests use synthetic grants. No listener, real authentication, grant store, model budget enforcement or session continuity is provided.
 
 ## 本地接口与信任边界
 
