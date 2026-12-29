@@ -1,6 +1,6 @@
 runnerScaleSetName: ghostfleet-trusted-ci
 minRunners: 0
-maxRunners: 2
+maxRunners: 0
 controllerServiceAccount:
   namespace: ghostfleet-runner-system
   name: ghostfleet-arc-controller

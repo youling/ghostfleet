@@ -3,13 +3,13 @@ set -euo pipefail
 
 usage() {
   echo 'Usage: runner2.sh render CHART_DIR GITHUB_SCOPE SECRET_REF' >&2
-  echo '       runner2.sh install CHART_DIR GITHUB_SCOPE SECRET_REF KUBE_CONTEXT RUNNER_EGRESS CONTROL_EGRESS' >&2
+  echo '       runner2.sh install CHART_DIR GITHUB_SCOPE SECRET_REF KUBE_CONTEXT' >&2
   echo 'Set RUNNER_GROUP to the approved GitHub Runner Group for organization scope.' >&2
   exit 2
 }
 
 case "${1-}:$#" in
-  render:4|install:7) ;;
+  render:4|install:5) ;;
   *) usage ;;
 esac
 
@@ -48,16 +48,9 @@ if [[ $mode == render ]]; then
 fi
 
 context=$5
-runner_egress=$6
-control_egress=$7
-for policy in "$runner_egress" "$control_egress"; do
-  [[ $policy =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ && $policy != ghostfleet-runner-default-deny ]] || usage
-done
 [[ -n $context ]] || usage
 
-# The cluster owner prepares namespaces, the Secret reference and both egress policies.
-kubectl --context "$context" -n "$runners" get networkpolicy "$runner_egress" -o name
-kubectl --context "$context" -n "$control" get networkpolicy "$control_egress" -o name
+# The site owns connectivity. Keep access bound to the approved Secret.
 kubectl --context "$context" -n "$runners" get secret "$secret_ref" -o name
 kubectl --context "$context" apply -f "$package/isolation.yaml"
 helm --kube-context "$context" upgrade --install "$control" "$controller_chart" \

@@ -2,10 +2,10 @@
 
 ## 安装和升级
 
-1. 准备独立的 K3s 集群或经批准的隔离环境、Linux amd64 worker、支持 NetworkPolicy 的网络、kubectl 和 Helm。启用 Node authorizer 和 NodeRestriction admission，验证 worker 身份不能改节点准入标签。给批准的 worker 标记 `ghostfleet.node-restriction.kubernetes.io/runner=trusted-ci`。
+1. 准备独立的 K3s 集群或经批准的隔离环境、Linux amd64 worker、kubectl 和 Helm。启用 Node authorizer 和 NodeRestriction admission，验证 worker 身份不能改节点准入标签。给批准的 worker 标记 `ghostfleet.node-restriction.kubernetes.io/runner=trusted-ci`。
 2. 在 GitHub 配置获准的仓库或组织范围、Runner Group 和工作流权限。仅让受信工作流访问该组，隔离供应链信任边界。在 `ghostfleet-runners` 命名空间准备 ARC GitHub App Secret，使用引用名传入安装命令。组织范围需要通过 `RUNNER_GROUP` 指定获准的组，渲染各节点池时使用 `--runner-group`。按 [ARC 安装说明](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets)选择相应权限。
-3. 先审阅下方渲染结果。实例 owner 建立两个命名空间，并为控制组件和 Runner 编写各自的网络策略。按 Pod 选择器核对覆盖范围。Runner 默认拒绝进出流量。控制命名空间另配默认拒绝及获准出口。允许必要的 DNS 和可信 GitHub 端点，核验当前 Actions 服务和日志、制品所需的存储目标。对需要 DNS 名称策略的场景使用支持该语义的网络实现或出口代理。安装命令检查指定策略与 Secret 是否存在。
-4. 使用明确的 kube context 安装。首次安装和升级均从隔离池开始，确认 GitHub 路由、监听器和实际任务，再扩大准入。
+3. 审阅渲染结果，准备命名空间和 Secret。安装器不创建或删除网络策略，不要求代理。升级前排空旧池，逐项核对已有策略、Helm 配置及代理依赖。保留身份验证、凭据托管和服务发布范围。
+4. 使用明确的 kube context 安装。首次安装和升级均从零容量开始，按[接单控制](arc/ADMISSION.md)启用与回退，确认 GitHub 路由、监听器和实际任务，再扩大准入。
 
 ```bash
 mkdir -p charts
@@ -16,7 +16,7 @@ done
 
 runner/arc/runner2.sh render charts example-owner/example-ci example-app-secret > runner-rendered.yaml
 runner/arc/runner2.sh install charts example-owner/example-ci example-app-secret \
-  example-lab-context example-runner-egress example-control-egress
+  example-lab-context
 ```
 
 脚本校验 chart SHA-256，并用摘要固定 Runner 和控制器镜像。升级时同时核对上游 chart、CRD 和镜像的兼容性。保留所用的 chart、镜像、values 和目标 context。按 [ARC 升级说明](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#upgrading-arc)处理 CRD 和控制器变更。回退前暂停池并等工作结束，按复验过的兼容矩阵恢复相应版本。
@@ -48,10 +48,10 @@ python3 -B runner/arc/render_node_pools.py runner/examples/node-profiles.json re
 
 ### Install and upgrade
 
-1. Start with a dedicated or approved isolated K3s cluster, Linux amd64 workers, NetworkPolicy enforcement, kubectl and Helm. Enable the Node authorizer and NodeRestriction and verify that worker identities cannot change the eligibility label. Label only approved workers `ghostfleet.node-restriction.kubernetes.io/runner=trusted-ci`.
+1. Start with a dedicated or approved isolated K3s cluster, Linux amd64 workers, kubectl and Helm. Enable the Node authorizer and NodeRestriction and verify that worker identities cannot change the eligibility label. Label only approved workers `ghostfleet.node-restriction.kubernetes.io/runner=trusted-ci`.
 2. Configure the approved GitHub scope, Runner Group and workflow permissions. Admit trusted workflows with a shared trust boundary. Provision the ARC GitHub App Secret in `ghostfleet-runners` and pass its name. For organization scope, supply the approved Runner Group via `RUNNER_GROUP`, or `--runner-group` when rendering per-node pools. See the [ARC install guide](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets).
-3. Review the rendered manifests using the commands above. Prepare both namespaces and the site-specific runner and control network policies. Check the selectors. The runner namespace uses default-deny ingress and egress. Manage the equivalent control namespace boundary separately. Allow required DNS and GitHub destinations, including approved endpoints for logs and artifacts. Use a network implementation or egress proxy that actually enforces hostname rules if the policy depends on them. The install script checks the named policies and Secret exist.
-4. Install with an explicit kube context. Check listener readiness, routing, job results and cleanup in the isolated pool before enlarging admission. Retain exact chart archives, image digests, values and context. Use the [upstream upgrade guide](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#upgrading-arc) for CRD and controller changes. Pause and drain for a version rollback and restore a verified compatible version set.
+3. Review the render and prepare namespaces and the Secret. Installation neither creates nor deletes network policies and requires no proxy. Drain before upgrading. Inventory existing policies, Helm values and proxy dependencies with the site owner. Preserve authentication, credential custody and service exposure.
+4. Install with an explicit kube context. Start paused and follow [admission and rollback](arc/ADMISSION.md). Check listener readiness, routing, job results and cleanup in the isolated pool before enlarging admission. Retain exact chart archives, image digests, values and context. Use the [upstream upgrade guide](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#upgrading-arc) for CRD and controller changes. Pause and drain for a version rollback and restore a verified compatible version set.
 
 ### Capacity and recovery
 
@@ -65,4 +65,4 @@ python3 -B runner/arc/render_node_pools.py runner/examples/node-profiles.json re
 
 - The offline script selects each lab node by its hostname label on the test Job. The scheduler honors current node availability. Run it only against `ghostfleet-runner-lab` with the two named lab nodes and a scale set that references the missing-fixture Secret.
 - The acceptance workflow exercises success, expected failure and cancellation. Correlate repository, workflow, commit, run, attempt, job, runner and pod identity. Verify log retrieval, artifact checks and cleanup separately. Measure queue wait separately from execution. Use approved real work for site acceptance.
-- After a timeout or partial receipt, use the read-only reconciler and workload records to establish exact provider and pod state before retrying. Keep job result, log retrieval, artifact verification and cleanup as separately verifiable facts. Diagnose any download failure with the matching GitHub receipt and Runner egress policy. Retain operational evidence according to the site's data rules.
+- After a timeout or partial receipt, use the read-only reconciler and workload records to establish exact provider and pod state before retrying. Keep job result, log retrieval, artifact verification and cleanup as separately verifiable facts. Diagnose any download failure with the matching GitHub receipt and Runner connectivity. Retain operational evidence according to the site's data rules.
