@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+import warnings
 from unittest.mock import patch
 
 import client
@@ -63,7 +64,9 @@ class InputTests(unittest.TestCase):
         result = subprocess.run([self.exe, "-I", "-B", self.script, target, mode],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
         self.assertEqual(result.returncode, code)
-        self.assertTrue(result.stderr.strip() in (b"", b"Target demo-v1", b"NOT_SENT", b"Target demo-v1\r\nNOT_SENT"))
+        lines = result.stderr.splitlines()
+        self.assertTrue(lines in ([], [b"Target demo-v1"], [b"NOT_SENT"],
+                                  [b"Target demo-v1", b"NOT_SENT"]))
         if code == 2:
             self.assertFalse(result.stdout)
             return
@@ -110,6 +113,39 @@ class InputTests(unittest.TestCase):
     def test_changed_adapter_rejected(self):
         self.receiver.write_text("raise SystemExit(99)")
         self.call("synthetic", 2)
+
+    def test_changed_profile_before_dispatch(self):
+        with patch.object(client, "PROFILE", self.config), patch.object(subprocess, "run") as run:
+            old = client.profile()
+            self.install("wrong")
+            self.assertEqual(client.exchange(old, "submit", str(uuid.uuid4()), b"a"), "UNKNOWN")
+            run.assert_not_called()
+
+    def test_hidden_input_no_echo_fallback(self):
+        def fallback(*args):
+            warnings.warn("no tty", client.getpass.GetPassWarning)
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+             patch.object(sys.stderr, "isatty", return_value=True), \
+             patch.object(client.getpass, "getpass", side_effect=fallback):
+            with self.assertRaises(client.getpass.GetPassWarning):
+                client.material("prompt")
+
+    def test_hidden_input_utf8(self):
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+             patch.object(sys.stderr, "isatty", return_value=True), \
+             patch.object(client.getpass, "getpass", return_value=" 示例 "):
+            self.assertTrue(client.material("prompt") == " 示例 ".encode())
+
+    def test_file_preserves_bytes_and_cancel_stops(self):
+        path = self.dir / "sample.bin"
+        path.write_bytes(bytes(range(256)))
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+             patch.object(sys.stderr, "isatty", return_value=True), \
+             patch("tkinter.Tk"), \
+             patch("tkinter.filedialog.askopenfilename", side_effect=[str(path), ""]):
+            self.assertTrue(client.material("file") == bytes(range(256)))
+            with self.assertRaises(ValueError):
+                client.material("file")
 
     def test_timeout(self):
         self.install("slow")
