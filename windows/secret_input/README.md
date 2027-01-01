@@ -56,3 +56,5 @@ Offline test from the repository root / 仓库根目录离线测试
 ```powershell
 python -B -W error::ResourceWarning -m unittest discover -s windows/secret_input -v
 ```
+
+[K3s 受限创建与原号对账 / Scoped creation and reconciliation](K3S.md)
