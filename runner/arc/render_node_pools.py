@@ -20,7 +20,7 @@ RESOURCES = {"cpu_millis": ("cpu", "m"), "memory_mib": ("memory", "Mi"),
 NODE_SLOT = "ghostfleet.youling.github.io/runner-slot"
 
 
-def pool_options(profiles, host_load_slots=False):
+def pool_options(profiles, host_load_slots=False, *, shared_route=None):
     if not isinstance(profiles, list) or not profiles:
         raise ValueError("Expected a non-empty list of node profiles")
     options = {}
@@ -37,7 +37,8 @@ def pool_options(profiles, host_load_slots=False):
 
         pool_labels = profile["labels"]
         if (not isinstance(pool_labels, list) or not pool_labels
-                or not all(isinstance(label, str) and NODE_NAME.fullmatch(label) and label != BASE_POOL
+                or not all(isinstance(label, str) and NODE_NAME.fullmatch(label)
+                           and (label != BASE_POOL or label == shared_route)
                            for label in pool_labels)
                 or len(set(pool_labels)) != len(pool_labels)):
             raise ValueError("Expected distinct labels outside the base runner route")
