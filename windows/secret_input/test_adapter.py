@@ -1,10 +1,12 @@
 """Native submission contract. Only simulated processes and random temporary directories."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -135,3 +137,47 @@ class AdapterTests(unittest.TestCase):
         self.install()
         self.assertEqual(self.call(), "UNKNOWN")
         self.run_cmd.assert_not_called()
+
+    def test_concurrent_ids_have_one_winner(self):
+        def contend(rid):
+            try:
+                return adapter.handle("submit", rid, self.data)
+            except FileExistsError:
+                # The CLI maps this exclusive-create race to UNKNOWN.
+                return "UNKNOWN"
+
+        ids = [str(uuid.uuid4()) for _ in range(6)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            states = list(pool.map(contend, ids))
+        self.assertEqual(states.count("ACCEPTED"), 1)
+        self.assertEqual(states.count("UNKNOWN"), 5)
+        self.assertEqual(adapter.read(self.ledger / "claim.json")["request_id"],
+                         ids[states.index("ACCEPTED")])
+        self.run_cmd.assert_called_once()
+
+    def test_client_status_subprocess_without_issuer(self):
+        # No live CLI. Status must work even with an empty executable fixture.
+        import shutil
+        client = self.root / "client.py"
+        receiver = self.root / "adapter.py"
+        shutil.copyfile(Path(__file__).with_name("client.py"), client)
+        shutil.copyfile(Path(__file__).with_name("adapter.py"), receiver)
+        self.install()
+        self.assertEqual(self.call(), "ACCEPTED")
+        self.config.unlink()
+        exe = str(Path(sys.executable).resolve())
+        profile = self.root / "receiver.json"
+        obj = adapter.read(profile)
+        obj["argv"] = [exe, "-I", "-B", str(receiver)]
+        for file in (exe, str(client)):
+            obj["files"][file] = hashlib.sha256(Path(file).read_bytes()).hexdigest()
+        profile.write_text(json.dumps(obj))
+        for state in ("LOADED", "REVOKED"):
+            self.observe(state)
+            with subprocess.Popen([exe, "-I", "-B", str(client), "demo-v1", self.rid],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as proc:
+                out, err = proc.communicate(timeout=10)
+                self.assertFalse(err)
+                self.assertEqual(proc.returncode, 0 if state == "LOADED" else 4)
+                self.assertEqual(json.loads(out)["state"], state)
